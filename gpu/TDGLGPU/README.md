@@ -118,3 +118,28 @@ mesh, scheme, host CPU and measured workload. No A100 performance is inferred fr
 The [recorded validation and timing data](validation/README.md) distinguish CUDA measurements from CPU-backend tests and
 single timing batches from repeated measurements. A benchmark of one configuration can be run with
 `scripts/benchmark.jl RUN.toml --out out/benchmark` (or `--cpu-backend`); see its `--help` for repetitions and batch size.
+
+## Source organization and device boundary
+
+All files in `src/` extend the single `TDGLGPU` module. The entry file loads them
+in definition order.
+
+| File | Responsibility |
+|---|---|
+| `state.jl` | Supported configurations, device state and host/device copies. |
+| `implicit.jl` | Separable transforms, two-stage reductions and insulating PCG. |
+| `materials_heat_noise.jl` | Regional coefficients, heat stencils and seeded thermal-noise transfer. |
+| `exchange_open.jl` | QP exchange solvers and the host/device open-boundary interface. |
+| `step.jl` | Stepper buffers, band and field kernels, rotating stages and the ladder hook. |
+
+On CUDA, band stages, link updates, field stencils, heat stencils, QP operators
+and implicit-solver arrays reside in VRAM. Matrix transforms use device products,
+including the optional `TDGLGPUCUDAExt` specialization. PCG convergence reductions
+return scalars to the host, and kernel launches and control flow are host-driven.
+
+At each open-boundary refresh, the magnetic field is copied to the host.
+`openbc.jl` constructs its exterior correction with the CPU FFT, and the old/new
+face arrays return to the device for the ramp. Moving this convolution to CUFFT
+is future work. Seeded random draws, ladder measurements and verdicts, checkpoints,
+and the existing `figures.jl` and `film.jl` postprocessing also run on CPU.
+Cycle-level state transfers remain part of the end-to-end cost.

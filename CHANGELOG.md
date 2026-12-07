@@ -2,6 +2,8 @@
 
 ## 2.2.0
 
+- The root page presents a light-background scientific animation, architecture, measured timings and runnable commands. TDGLGPU source is organized into five included files with the original definition order and arithmetic. The technical guide documents the device/host boundary.
+
 - Rectangular cells are supported in the implicit Maxwell update and free-space magnetic boundary. New checkpoints record the spacings.
 - Sculpted samples use their active links in the free energy. Current plots use the field operator’s link currents. For drag, each band receives half the mixed contribution in section-current reports.
 - Coupled drag can change the automatic step or stage damping. Band substeps with drag express frozen interband sources in the advancing band’s rotating frame.

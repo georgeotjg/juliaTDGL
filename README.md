@@ -1,33 +1,119 @@
 # juliaTDGL
 
-Simulate multiband superconductors in three dimensions with the Julia package `TDGL`. The solver evolves the condensates and their self-consistent electromagnetic field on a Cartesian link lattice. A TOML file specifies the sample, materials, contacts and drive.
+**Three-dimensional multiband superconducting dynamics · 2.2.0**
 
-![Vortex motion in a notched sample for opposite directions of transport current](docs/img/vortex.gif)
+![Two-band superconducting diode with selective vortex motion, condensate maps and voltage–current curves](docs/assets/tdgl_diode_hero.webp)
 
-The two panels show the same notched sample at equal current magnitude, `|J| = 0.44` in solver units. With positive applied drive (top), vortices enter at the notch and cross the sample. Reversing the current (bottom) suppresses crossings in the displayed interval. [Geometry and simulation parameters](docs/examples.html#wedge)
+A geometric superconducting diode in a three-dimensional `WEDGE` sample of
+$40\times24\times6$ cells. In the displayed positive-drive window, fractional
+vortices nucleate in the $\sigma$ band while $\pi$ remains coherent. The signed
+voltage curves $V(|J|)$ give a threshold rectification efficiency
+$\eta=-21.7\%$, with bracket $[-26.1,-17.4]\%$ in the injection convention.
+These simulation data were generated with juliaTDGL 2.0; the illustration accompanies
+the 2.2 distribution. The animated states use $|J|=0.46J_0$, $\kappa=25$ and
+$H=0.03H_{c2}$, with cell spacing $0.5\xi_\sigma$.
 
-Version 2.2.0 supports rectangular Cartesian cells and a common CPU/CUDA launcher. [Numerical changes and hardware selection](docs/development.md)
+## Model and capabilities
 
-## Run a small example
+juliaTDGL evolves coupled multiband time-dependent Ginzburg–Landau equations and
+the self-consistent three-dimensional Maxwell field using gauge-covariant link
+variables. A TOML file specifies materials, geometry, contacts and drive.
 
-Use Julia 1.13.x, including on hosted notebooks with an older preinstalled runtime. From the distribution root, with a persistent working directory:
+- Rectangular Cartesian cells with independent `dx`, `dy` and `dz`.
+- Josephson coupling, interband gradient drag, anisotropic band masses and regional materials.
+- Slaved quasiparticle conversion and interband exchange through `qp_exchange`.
+- Kramer–Watts–Tobin relaxation, rotating-frame band stages (`rotframe`) and thermal noise.
+- Heat diffusion, a thermal bath and condensate and normal-current heating.
+- Transport self-fields and free-space magnetic boundaries (`selffield_bc = "open"`, implemented in `openbc.jl`).
+- Current ladders, onset refinement, hysteresis, magnetization, finite-aperture magnetic flux and JLD2 restart states.
+
+The allowed combinations and numerical limits are described in the
+[physics guide](docs/physics.pdf), [operations guide](docs/operations.pdf) and
+[package reference](gtdgl/README.md). In particular, drag with an internal vacuum
+surface is unsupported. The graphical geometry editor requires square x–y cells;
+the solver and terminal launcher accept rectangular cells.
+
+## Architecture
+
+| Location | Purpose |
+|---|---|
+| [`gtdgl/`](gtdgl/README.md) | Julia package **`TDGL`**, loaded with `using TDGL`. Equations, integrators, observables, checkpoints and run protocols. |
+| [`utilidades/tui/`](utilidades/tui/src/TDGLTUI.jl) | Interactive terminal launcher and run monitor. |
+| [`utilidades/editor/`](utilidades/editor/server.jl) | Browser-based geometry editor and its Julia server. |
+| [`gpu/TDGLGPU/`](gpu/TDGLGPU/README.md) | KernelAbstractions accelerator for the same solver. The optional `TDGLGPUCUDAExt` extension supplies NVIDIA-specific matrix transforms. |
+| [`examples/`](examples/) and [`gtdgl/examples/`](gtdgl/examples/) | Executable run files, restart checks and material/mechanism examples. |
+| [`docs/`](docs/index.html) | Physical and numerical guides, methods, tools, examples and validation. |
+
+## Measured performance
+
+A historical Tesla T4 benchmark used a two-band $120\times60\times30$ sample
+(216,000 cells), Julia 1.13.4 and one CPU/BLAS thread. Timings are warmed,
+device-resident batched steps. Whole-run time also includes transfers,
+measurements and checkpoints.
+
+| Field solver | CPU ms/step | T4 ms/step | Speedup | Maximum relative CPU–GPU difference | Device memory reported |
+|---|---:|---:|---:|---:|---:|
+| Separable (`SepSolver`) | 79.83 | 6.71 | 11.90× | 8.88e-16 | 285 MiB |
+| Insulating PCG (`GPCG`, nine iterations) | 439.95 | 15.35 | 28.67× | 1.03e-09 | 381 MiB |
+
+Memory is the process usage reported by `nvidia-smi`. The benchmark predates
+this source-file reorganization. Its setup, tolerances and the separately
+measured transfer costs are documented in the
+[technical notes](docs/development.md) and [GPU guide](gpu/TDGLGPU/README.md).
+
+## Install and run
+
+Use Julia 1.13.x and run these commands from the repository root.
 
 ```sh
 julia --project=gtdgl -e 'using Pkg; Pkg.instantiate()'
-julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact
-julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact --resume
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact --backend auto
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact --resume --backend auto
 ```
 
-The example weakens a rectangular region and runs two short current ladders. Read `runs/contact/output/rungs_J+.csv` and `rungs_J-.csv` for the measured voltages at each current. The solver reads and writes JLD2 checkpoints. The states in `runs/contact/restart/` let you resume the calculation or inspect the band densities. Its short observation windows exercise the workflow. Measuring a physical critical current requires checking the observation time and mesh.
-
-To plot the saved states, install Python with NumPy and Matplotlib and run the following command. Open `runs/contact/figures/REPORT.md` to see the figures. The animation above comes from the separate notched-box example.
+The backend choices are `auto`, `cpu`, `ka-cpu` and `cuda`.
+`auto` selects native CPU for small meshes and checks CUDA availability for
+larger meshes. Explicit `cuda` requires functional NVIDIA hardware and rejects
+fallback. `--require-gpu` is its strict alias.
 
 ```sh
+# Native CPU
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact-cpu --backend cpu
+# KernelAbstractions on CPU, for backend validation
+julia --project=gpu/TDGLGPU -e 'using Pkg; Pkg.instantiate()'
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact-ka --backend ka-cpu
+# NVIDIA, after preparing the CUDA application environment described in the GPU guide
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact-cuda --require-gpu
+```
+
+Follow the [CUDA environment instructions](gpu/TDGLGPU/README.md#installation)
+to install the optional dependencies and set `TDGL_CUDA_PROJECT`.
+The CLI and TUI use the same selection policy. Resume with the backend and
+physical configuration recorded for the run.
+
+```sh
+julia utilidades/scripts/tdgl_tui.jl
+julia utilidades/editor/server.jl
 julia --project=gtdgl gtdgl/scripts/figures.jl runs/contact
 ```
 
-## Use the tools
+Figures require Python with NumPy and Matplotlib. Measured voltages appear in
+`runs/contact/output/rungs_J+.csv` and `rungs_J-.csv`; JLD2 checkpoints are in
+`runs/contact/restart/`. The short example exercises launching and restarting.
+A physical critical current requires checking mesh and observation-window convergence.
 
-Open `julia utilidades/scripts/tdgl_tui.jl` to launch a run, select a backend, or inspect saved output. The saved launch settings retain the selected backend on resume. Open `julia utilidades/editor/server.jl` to edit a shape locally. In the CLI, `--backend cuda` and `--require-gpu` both require functional NVIDIA hardware and reject CPU fallback. The menu’s `cuda` choice applies the same policy. Use `--backend auto` to allow an automatic CPU selection. [GPU setup and supported mechanisms](gpu/TDGLGPU/README.md)
+## Verification and citation
 
-The two guides describe the model and how to run it. The site includes their build sources. Historical two-band studies can be reproduced from their published tags. [Documentation](docs/index.html) · [Migration and classic capabilities](docs/migration.html) · [Previous public tree](https://github.com/georgeotjg/juliaTDGL/tree/e39ad62581dcb718e472de49eac0a5f540590f15)
+```sh
+sha256sum --strict -c SHA256SUMS
+OPENBLAS_NUM_THREADS=1 julia -t1 --project=gtdgl gtdgl/test/run.jl
+OPENBLAS_NUM_THREADS=1 julia -t1 --project=gpu/TDGLGPU gpu/TDGLGPU/test/runtests.jl
+OPENBLAS_NUM_THREADS=1 julia -t1 --project=utilidades/tui -e 'using Pkg; Pkg.test()'
+python3 gtdgl/test/test_postprocessing.py
+```
+
+Consult the [validation scope](docs/validation.html) and
+[CHANGELOG](CHANGELOG.md) when comparing trajectories across versions.
+Cite the software revision used in your calculation using [CITATION.cff](CITATION.cff).
+Historical two-band studies retain their published tags and
+[documented recovery paths](docs/migration.html).
