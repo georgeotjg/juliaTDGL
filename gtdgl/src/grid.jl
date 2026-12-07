@@ -21,6 +21,8 @@ function Grid(nx::Int, ny::Int, nz::Int; dx::Real, dy::Real=dx, dz::Real=dx,
               buf::Int=1, bufx::Int=buf, bufy::Int=buf, bufz::Int=buf)
     min(nx, ny, nz) >= 2 || error("Grid: at least 2 cells per axis")
     min(bufx, bufy, bufz) >= 1 || error("Grid: at least one padding cell per face")
+    all(h -> isfinite(h) && h > 0, (dx, dy, dz)) ||
+        throw(ArgumentError("mesh spacings must be finite and positive"))
     Grid(nx + 2bufx, ny + 2bufy, nz + 2bufz,
          bufx + 1, bufx + nx, bufy + 1, bufy + ny, bufz + 1, bufz + nz,
          Float64(dx), Float64(dy), Float64(dz))

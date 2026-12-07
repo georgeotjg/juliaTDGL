@@ -1,0 +1,52 @@
+<!-- file: physics.html | nav: Physics | title: Fields, conversion and observables | sections: r20|Coupled bands;kwt|Relaxation;fluids|Normal potentials;lattice|Lattice fields;heat|Interface heating;readout|Magnetic readout -->
+<h1>Fields, conversion and observables</h1>
+<h2 id="r20">Equations for coupled bands</h2>
+<p>Lengths are in ξ<sub>1</sub>, the coherence length of band 1, time in t<sub>GL</sub> = ξ<sub>1</sub>²/D<sub>1</sub>, fields in
+H<sub>c2</sub> of band 1; band 1 has unit stiffness and relaxation. With isotropic stiffnesses and zero drag the bulk energy density is</p>
+\[ F = \sum_\mu\Big[g_\mu|\mathbf D\Psi_\mu|^2 - f\varepsilon_\mu|\Psi_\mu|^2 + \frac{\beta_\mu}{2}|\Psi_\mu|^4\Big]
+   - \sum_{\mu<\nu}\gamma_{\mu\nu}\big(\Psi_\mu^*\Psi_\nu + \mathrm{c.c.}\big) + \kappa^2|\nabla\times\mathbf A|^2, \]
+<p>with D = ∇ − iA, ε<sub>μ</sub> = a<sub>μ</sub> − T and g<sub>μ</sub> = 1/m<sub>μ</sub>. The sign of γ<sub>μν</sub> picks the interband
+phase (s<sub>++</sub> for γ &gt; 0, s<sub>±</sub> for γ &lt; 0); with three or more bands and repulsive couplings the phases frustrate
+and the ground state can break time reversal. For each band, in the gauge Φ = 0,</p>
+\[ \frac{\Gamma_\mu}{\sqrt{1+\tilde\gamma_\mu^2|\Psi_\mu|^2}}\Big[\partial_t\Psi_\mu + \tilde\gamma_\mu^2\,\Psi_\mu\,\mathrm{Re}\big(\Psi_\mu^*\partial_t\Psi_\mu\big)\Big]
+   = g_\mu\mathbf D^2\Psi_\mu + \big(f\varepsilon_\mu - \beta_\mu|\Psi_\mu|^2\big)\Psi_\mu + \sum_{\nu\neq\mu}\gamma_{\mu\nu}\Psi_\nu , \]
+<p>and for the field</p>
+\[ \sigma_n\,\partial_t\mathbf A = \sum_\mu \mathbf J_\mu - \kappa^2\nabla\times\nabla\times\mathbf A, \qquad
+   \mathbf J_\mu = g_\mu\,\mathrm{Im}\big(\Psi_\mu^*\mathbf D\Psi_\mu\big), \qquad \mathbf E = -\partial_t\mathbf A . \]
+<p>The divergence of the field equation gives ∇·(J<sub>s</sub> + σ<sub>n</sub>E) = 0 in the source-free interior with compatible discrete operators, to the field-solver residual. In this temporal gauge no
+Poisson problem is solved. With γ̃<sub>μ</sub> = 0 the band equation is the TDGL of release 1.2, and the regression tests compare the
+two releases state by state.</p>
+
+<h2 id="kwt">Relaxation and charge imbalance</h2>
+<p>The Kramer–Watts-Tobin factor slows the amplitude of a band by \( \sqrt{1+\tilde\gamma^2|\Psi|^2} \) relative to its phase: the
+form of Kramer and Watts-Tobin for one band, applied band by band. In the gauge Φ = 0 the electrochemical potential of the
+condensate is the rate at which its phase turns. The current enters as normal current, and in the layers next to the contacts it
+converts into supercurrent; there the phase of a stationary state turns, and KWT lengthens these conversion layers. That is the
+charge imbalance of Gurevich and Vinokur, slaved to the condensate. Its length is</p>
+\[ \lambda_c^2 = \frac{\sigma_n}{\sum_\mu \tilde\Gamma_\mu|\Psi_\mu|^2}, \qquad \tilde\Gamma_\mu = \frac{\Gamma_\mu}{\sqrt{1+\tilde\gamma_\mu^2|\Psi_\mu|^2}} , \]
+<p>from 0.80 ξ<sub>1</sub> to 2.39 ξ<sub>1</sub> with γ̃ = 10 in the two-band notched-box model at κ = 2. A sample shorter than about ten
+λ<sub>c</sub> still carries unconverted normal current in its middle, which moves an onset by itself; every run reports L/λ<sub>c</sub>.</p>
+
+<h2 id="fluids">Normal fluids per band</h2>
+<p>With one normal current σ<sub>n</sub>E the quasiparticles of every band share one potential: their interband exchange is infinitely
+fast. With a finite rate ν (<code>qp_exchange</code>) each band has its own normal current
+\( s_\mu\sigma_n(-\nabla\mu_\mu - \partial_t\mathbf A) \), s<sub>μ</sub> its share of σ<sub>n</sub>, and the bands exchange with a
+conductance G = χ<sub>σ</sub>ν. In the gauge Σ s<sub>μ</sub>μ<sub>μ</sub> = 0 Ampère's law is unchanged and one field is new,
+δ = μ<sub>π</sub> − μ<sub>σ</sub>:</p>
+\[ \sigma_n\nabla^2\delta - G\Big(\frac{1}{s_\sigma}+\frac{1}{s_\pi}\Big)\delta = \frac{C_\pi}{s_\pi} - \frac{C_\sigma}{s_\sigma}, \qquad C_\mu = \mathrm{Im}\big(\Psi_\mu^* R_\mu\big), \]
+<p>with C<sub>μ</sub> the conversion of band μ, δ = 0 at the contacts and zero flux elsewhere. Each band then turns by
+e<sup>−iμ<sub>μ</sub>dt</sup>. With N bands the rates form a matrix with detailed balance and the problem splits into N Helmholtz problems
+of the same kind. In a long strip the σ share of the converted current follows the one-dimensional two-fluid law.</p>
+
+<h2 id="lattice">Lattice fields</h2>
+<p>Each band has its own complex condensate. Parallel transport along an oriented link gives the gauge-invariant bond product used to measure supercurrent. Summing link phases around the boundary of a plaquette gives its magnetic flux. A phase winding, a voltage between planes and a local minimum of band density answer different questions about vortex entry.</p>
+<p>For the slab boundary, positive drive sets B<sub>y</sub> negative below the sample and positive above it. With equal B<sub>z</sub> on the lateral faces, the enclosed current points along −x. Specify the lead orientation when interpreting a signed diode efficiency.</p>
+<h2 id="heat">Interface heating</h2>
+<p>Two equal half-links with conductivities 1 and 2.5 in series carry a common normal current. For unit current their dimensionless powers per full-cell volume are 0.5 and 0.2. At this perfect interface the lower-conductivity half generates more heat. The later temperature also depends on diffusion, the bath and the thermal deposition region.</p>
+<p>With two normal fluids and uniform normal shares, the weighted potential gradient vanishes in the chosen gauge. The elliptic conversion solve supplies a relative-potential gradient loss and a local exchange loss. Compare the power of an interface bond with both halves, including any half outside the thermally updated region. The operating guide derives the separate numerical damping of an implicit magnetic step.</p>
+<h2 id="readout">Magnetic readout</h2>
+<p>A rectangular aperture integrates signed field over the fractional area of every intersecting plaquette. Record its plane, orientation and dimensions. Dividing by 2π expresses the result in flux quanta. An external pickup also requires propagation to its height and calibration of its spatial and temporal response.</p>
+<p><a href="physics.pdf">Physics and observables (PDF)</a> · <a href="running.html#restart">Read a saved field</a></p>
+<h2 id="materials">Material interfaces</h2>
+<figure><img src="img/run_psi_bilayer.png" alt="Density slices through the archived two-material bilayer" loading="lazy"><figcaption>Generalized tunnel-bilayer example from the preceding public edition. The change across the layers is visible in cuts containing the interface normal. The separate band densities show how far the perturbation penetrates into each material.</figcaption></figure>
+<p>The run file assigns coefficients to each material and a transparency to the bonds crossing an interface. Use <code>gtdgl/examples/bicapa_tunel.toml</code> to inspect the mass, relaxation and transparency independently. In a normal inclusion the electrical current can persist when condensation is suppressed. A vacuum mask changes the bond network and thus poses a different boundary problem.</p>

@@ -1,0 +1,125 @@
+<!-- file: reference.html | nav: Reference | title: Reference | sections: material|[material];materials|[materials.NAME];mesh|[mesh];geometry|[geometry];scheme|[scheme];heat|[heat];protocol|[protocol];run|[run];julia|From Julia -->
+<h1>Reference</h1>
+<p class="lead">Run-file keys for the generalized solver. A run file is TOML; a key left out takes its default.
+The guide (<a href="operations.pdf">PDF</a>) has the derivations.</p>
+
+<h2 id="material">[material]</h2>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>file</code></td><td>—</td><td>a material file of <code>materials/</code> (MgB<sub>2</sub> dirty and clean estimates, the two models of the diode studies, one-band Nb, NbN and a-MoGe, a three-band model that breaks time reversal, an iron-based s± model, a template); the keys below override it</td></tr>
+<tr><td><code>kappa</code></td><td>required</td><td>κ = λ/ξ of band 1</td></tr>
+<tr><td><code>sigma_n</code></td><td>1.0</td><td>normal conductivity in the code's units; <code>"dirty"</code> = that of a dirty BCS material with these bands</td></tr>
+<tr><td><code>T</code></td><td>0.0</td><td>bath temperature offset, ε<sub>μ</sub> = a<sub>μ</sub> − T</td></tr>
+<tr><td><code>gamma12</code> or <code>gamma</code></td><td>0</td><td>the Josephson coupling of two bands, or the symmetric matrix for N</td></tr>
+<tr><td><code>[[material.band]]</code></td><td></td><td>one table per band: <code>m</code> (or <code>g</code> = 1/m, or <code>xi_ratio</code>), <code>Gamma</code> (1), <code>a</code> (1), <code>beta</code> (1), <code>gamma_kwt</code> (0); <code>m_x</code>, <code>m_y</code>, <code>m_z</code> for an anisotropic band</td></tr>
+</table>
+
+<h2 id="materials">[materials.NAME]</h2>
+<p>The materials that regions of the shape name with <code>material = "NAME"</code>. A table takes the keys of <code>[material]</code>; it
+must give every key that <code>[material]</code> gives (Γ, β, γ̃, the coupling), and one left out is an error, not the package
+default. κ and T are the sample's.</p>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>file</code></td><td>—</td><td>take the bands and coupling of a material file; σ<sub>n</sub> stays the sample's unless the table gives it</td></tr>
+<tr><td><code>transparency</code></td><td>1</td><td><code>{ other = t }</code>: the barrier between this material and another (<code>"material"</code> names the first), t in (0, 1]</td></tr>
+<tr><td><code>sigma_n</code></td><td>the sample's</td><td>σ<sub>n</sub> per region (the conductivity of a link is the harmonic mean; the field solve becomes iterative)</td></tr>
+<tr><td><code>qp_exchange</code></td><td>the one of <code>[scheme]</code></td><td>the interband exchange rate of this material (the split of σ<sub>n</sub> between bands must be the same in all)</td></tr>
+<tr><td><code>absent</code></td><td>none</td><td><code>[2]</code>: band 2 is absent here (a one-band metal)</td></tr>
+<tr><td><code>heat_D_T</code></td><td>the one of <code>[heat]</code></td><td>the heat diffusivity of this material</td></tr>
+</table>
+
+<h2 id="mesh">[mesh]</h2>
+<p>The mesh table accepts independent positive spacings <code>dx</code>, <code>dy</code> and <code>dz</code>. Omitted spacings inherit <code>dx</code>. The implicit field solve uses physical components on the links. The open boundary uses the free-space Green function for these spacings.</p>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>nx</code>, <code>ny</code>, <code>nz</code></td><td>required</td><td>cells of the sample along each axis</td></tr>
+<tr><td><code>dx</code></td><td>required</td><td>x spacing in ξ<sub>1</sub> units. The optional dy and dz use the same units.</td></tr>
+<tr><td><code>buf</code></td><td>1</td><td>cells of buffer around the sample (<code>bufx</code>, <code>bufy</code>, <code>bufz</code> per axis)</td></tr>
+<tr><td><code>ghost_links</code></td><td>true</td><td><code>false</code>: no supercurrent on the links between two face ghosts (the exact gradient flow; needed where a current crosses a material interface that reaches the faces)</td></tr>
+</table>
+
+<h2 id="geometry">[geometry]</h2>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>GEOM_MODE</code></td><td><code>"SIM"</code></td><td>a catalogue shape: <code>SIM</code> (plain box), <code>WEDGE</code>, <code>WEDGE_BOTH</code>, <code>TRI_Y1</code>, <code>TRI_Y1_INV</code>, <code>RECT_Y1</code>, <code>FUNNEL</code>, <code>FUNNEL_IN</code>, <code>HEX</code>, <code>HEX_STAG</code>, <code>ARRAY</code>, <code>STAGGER</code>, <code>ESFERA</code>, <code>ESF_CUNA</code>, <code>SPHROW</code>, <code>SAWROW</code>, <code>SAWSPH</code>, <code>FGRAD</code>; or <code>CUSTOM</code> with a shape file (<code>CUSTOM_REF</code>: its mirror)</td></tr>
+<tr><td><code>geom_file</code></td><td>—</td><td>the shape file of <code>CUSTOM</code> (from the editor, or by hand)</td></tr>
+<tr><td><code>wedge_depth</code>, <code>wedge_half</code></td><td>0.35, 0.2</td><td>depth of the wedge as a fraction of ny, half-width as a fraction of nx</td></tr>
+<tr><td><code>inj_margin</code></td><td>6</td><td>cells next to each contact kept free of defects</td></tr>
+<tr><td><code>z_mode</code></td><td><code>"through"</code></td><td>how a catalogue defect extends along z: <code>"through"</code>, <code>"half"</code>, <code>"buried"</code></td></tr>
+</table>
+
+<h2 id="scheme">[scheme]</h2>
+<p>The keywords of the <code>Stepper</code>. The defaults are the production scheme. A run folder keeps the defaults it started with, so
+an old run resumes with its own.</p>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>dt_scale</code></td><td>0.5</td><td>the step as a fraction of the stability bound</td></tr>
+<tr><td><code>implicit</code></td><td>true</td><td>the curl-curl term implicit</td></tr>
+<tr><td><code>rkl</code></td><td><code>"rkc"</code></td><td>the stages of the stiff bands: <code>"rkc"</code> (Chebyshev), <code>true</code> (Legendre), <code>false</code> (Euler substeps)</td></tr>
+<tr><td><code>rkc_damping</code></td><td>0.5</td><td>the damping ε of the Chebyshev stages</td></tr>
+<tr><td><code>rotframe</code></td><td>on with KWT</td><td>step each band in the gauge that turns with it</td></tr>
+<tr><td><code>rkl_margin</code></td><td>1.1 with KWT, 1 without</td><td>the stages cover the bound times this factor</td></tr>
+<tr><td><code>substeps</code></td><td>automatic</td><td>Euler substeps per band, when <code>rkl = false</code></td></tr>
+<tr><td><code>selffield_bc</code></td><td><code>"bar"</code></td><td>the boundary of the self-field: <code>"bar"</code>, <code>"open"</code>, <code>"slab"</code></td></tr>
+<tr><td><code>open_every</code></td><td>1.0</td><td>t<sub>GL</sub> between two updates of the open boundary</td></tr>
+<tr><td><code>sigma_vac</code></td><td>none</td><td>the conductivity of an insulating buffer (0.01 typical); needed by a sample carved in vacuum</td></tr>
+<tr><td><code>pcg_tol</code>, <code>pcg_fast</code>, <code>pcg_f32</code></td><td>1e-8, true, true</td><td>the iterative field solve: its tolerance, the extrapolated first guess, the single-precision preconditioner</td></tr>
+<tr><td><code>qp_exchange</code>, <code>qp_split</code></td><td>none, dirty</td><td>normal fluids per band: the exchange rate (a matrix for N bands) and the share of σ<sub>n</sub> of each band</td></tr>
+<tr><td><code>noise</code>, <code>noise_seed</code>, <code>noise_field</code></td><td>none, 1, false</td><td>thermal noise at T̃, its seed, and the same bath on the field</td></tr>
+<tr><td><code>drag</code></td><td>none</td><td>mixed-gradient coefficient (a symmetric matrix for N bands). With the band stiffnesses on its diagonal, the matrix must be positive semidefinite on every axis. For a common single Euler stage without KWT, the step limit includes the mixed-gradient and Josephson couplings when drag is active. With subcycling or KWT, check convergence by reducing the step at fixed mesh.</td></tr>
+<tr><td><code>threads</code></td><td>with Julia threads</td><td>threaded loops (the same bits)</td></tr>
+</table>
+
+<h2 id="heat">[heat]</h2>
+<p>The thermal update deposits power at active sample nodes. A conducting QP mirror face can carry a share of the electrical power outside those nodes. The heat integrated in the sample can therefore differ from the power of the full electrical network, even with the bath and diffusion off.</p>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>D_T</code></td><td>0.25</td><td>heat diffusivity</td></tr>
+<tr><td><code>gamma_bath</code></td><td>0.2</td><td>coupling to the bath</td></tr>
+<tr><td><code>eta</code></td><td>0.05</td><td>the fraction of the dissipation that heats</td></tr>
+<tr><td><code>joule</code></td><td>false</td><td>include normal losses from electrical links and, when active, the QP gradient and local exchange</td></tr>
+<tr><td><code>margin</code></td><td>0</td><td>cells next to the contacts left out of the source</td></tr>
+<tr><td><code>historical_sweep</code></td><td>false</td><td>replay the earlier homogeneous in-place diffusion sweep when reproducing its reference states</td></tr>
+<tr><td><code>cap</code>, <code>cut</code></td><td>1.5, 0.45</td><td>the ceiling of θ, and the θ above which a point closes <code>T</code></td></tr>
+</table>
+
+<h2 id="protocol">[protocol]</h2>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>t_min_GL</code></td><td>400</td><td>the floor of a silent point, t<sub>GL</sub></td></tr>
+<tr><td><code>t_min_GL_res</code></td><td>1584</td><td>the floor of a dissipating point; with noise, the time a silent point must hold without a slip</td></tr>
+<tr><td><code>t_confirm_GL</code></td><td>0</td><td>the onset by the delay: continue the silent rungs below the first flowing one up to this time</td></tr>
+<tr><td><code>confirm_max</code></td><td>4</td><td>at most this many rungs continued</td></tr>
+<tr><td><code>confirm_replay</code></td><td>false</td><td>retain the field PCG and random stream of each buffered rung for delay confirmation</td></tr>
+<tr><td><code>slip_band_mode</code></td><td><code>"band1"</code></td><td><code>"any_band"</code> lets any band trigger a phase-slip verdict and requires a silent closure for the lower bracket</td></tr>
+<tr><td><code>stop_after_V</code></td><td>0</td><td>stop a ladder after this many flowing points (0: run them all)</td></tr>
+<tr><td><code>keep_rung_states</code></td><td>false</td><td>save the state of every rung (needed by the figures and films of a rung)</td></tr>
+<tr><td><code>delta_v</code></td><td>8</td><td>cells between each contact and its voltmeter plane</td></tr>
+<tr><td><code>eps_conv</code></td><td>1e-4</td><td>the fixed-point tolerance per cycle</td></tr>
+<tr><td><code>f_strict</code>, <code>f_margin</code>, <code>v_margin</code></td><td>true, 0.5, 1.1</td><td>the margins of the verdicts</td></tr>
+<tr><td><code>n_frac</code></td><td>0.02</td><td>the fraction of ⟨|Ψ<sub>1</sub>|²⟩ below which a point closes <code>N</code></td></tr>
+<tr><td><code>lMax</code>, <code>mMax</code></td><td>40, 500 000</td><td>steps per cycle, and the ceiling in cycles</td></tr>
+</table>
+
+<h2 id="run">[run]</h2>
+<table>
+<tr><th>key</th><th>default</th><th>meaning</th></tr>
+<tr><td><code>J</code></td><td>required</td><td>the currents of the ladder (the same list for both polarities)</td></tr>
+<tr><td><code>H</code></td><td>0.0</td><td>the applied field along z, in H<sub>c2</sub></td></tr>
+<tr><td><code>out_dir</code></td><td>""</td><td>the run folder</td></tr>
+<tr><td><code>start</code></td><td><code>"meissner"</code></td><td>the first state: <code>"meissner"</code>, <code>"field_cooled"</code> (with <code>start_T_hot</code> = 1.5, <code>start_t_hot</code> = 150, <code>start_seed</code> = 1), or a state file</td></tr>
+</table>
+
+<h2 id="julia">From Julia</h2>
+<table>
+<tr><th>function</th><th>what it does</th></tr>
+<tr><td><code>Model</code>, <code>Band</code>, <code>two_band</code></td><td>a material: its bands and Josephson matrix</td></tr>
+<tr><td><code>Grid</code>, <code>GeomSpec</code>, <code>build_masks</code></td><td>the mesh and the shape</td></tr>
+<tr><td><code>Stepper</code>, <code>step!</code>, <code>initial_state</code></td><td>the scheme, one step, a Meissner seed</td></tr>
+<tr><td><code>ladder</code>, <code>run_ladders</code>, <code>resume_ladder</code>, <code>Protocol</code></td><td>a current ladder, both polarities, a resumed one, the protocol</td></tr>
+<tr><td><code>delay_bracket</code>, <code>bracket_Ic</code>, <code>crossing_times</code></td><td>onsets by the delay and by the verdicts; delays</td></tr>
+<tr><td><code>load_config</code>, <code>run_config</code></td><td>a run from a TOML file</td></tr>
+<tr><td><code>rectangular_flux</code>, <code>count_vortices</code>, <code>band_currents</code>, <code>free_energy</code>, <code>dissipation</code></td><td>observables</td></tr>
+<tr><td><code>regime</code></td><td>the numbers that place a model in its regime</td></tr>
+<tr><td><code>save_state</code>, <code>load_state</code></td><td>checkpoints (JLD2)</td></tr>
+</table>

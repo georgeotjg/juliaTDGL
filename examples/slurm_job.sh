@@ -1,16 +1,16 @@
-#!/bin/bash
-# One run as a Slurm batch job. Submit from the root of the repository:
-#   sbatch examples/slurm_job.sh                  # RUN=wedge by default
-#   RUN=my_run sbatch examples/slurm_job.sh
-# A job stopped by the time limit resumes from its last closed current point: submit it again with
-# RESUME=1 and the same RUN (the folder must not change between submissions).
-#SBATCH --job-name=tdgl
+#!/usr/bin/env bash
+#SBATCH --job-name=gtdgl
+#SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
-#SBATCH --mem=2G
-#SBATCH --time=48:00:00
-# On a cluster, load Julia first (e.g. `module load julia`, or a juliaup install in $HOME).
-export JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1   # one core per run; more BLAS threads only oversubscribe
-RUN=${RUN:-wedge}
-julia --project=tdgl tdgl/scripts/run_preset.jl --geom WEDGE \
-      --mesh production --window paper --J 0.0,0.040,0.045 \
-      --dir runs/$RUN ${RESUME:+--restart}
+#SBATCH --time=01:00:00
+set -euo pipefail
+# Submit from the extracted root after instantiating gtdgl on the cluster.
+# sbatch examples/slurm_job.sh examples/contact/run.toml runs/contact
+# sbatch examples/slurm_job.sh examples/contact/run.toml runs/contact --resume
+cd "${SLURM_SUBMIT_DIR:-$PWD}"
+export JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+config=${1:?supply a run TOML}
+out=${2:?supply a persistent, run-specific output directory}
+shift 2
+[[ $# == 0 || ( $# == 1 && $1 == --resume ) ]] || exit 2
+exec julia --startup-file=no --project=gtdgl gtdgl/scripts/run.jl "$config" --dir "$out" "$@"

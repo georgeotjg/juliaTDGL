@@ -1,0 +1,27 @@
+[material]
+file = "mgb2_model_II.toml"
+kappa = 2.0
+[mesh]
+nx = 12
+ny = 8
+nz = 4
+dx = 0.5
+[geometry]
+GEOM_MODE = "CUSTOM"
+geom_file = "contacto.toml"
+inj_margin = 0
+[scheme]
+threads = false
+[protocol]
+keep_rung_states = true
+t_min_GL = 0.1
+t_min_GL_res = 0.2
+mMax = 12
+lMax = 2
+iter_min = 4
+delta_v = 2
+V_win = 4
+V_win_min_res = 6
+[run]
+J = [0.0,0.2]
+H = 0.03

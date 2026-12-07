@@ -12,7 +12,7 @@ BLAS.set_num_threads(1)
 versions = Dict(string(p.name) => string(p.version) for p in values(Pkg.dependencies()) if p.version !== nothing)
 hashes = Dict{String,String}()
 for (label, root) in (("TDGL", pkgdir(TDGL)), ("TDGLGPU", pkgdir(TDGLGPU)))
-    for (dir, _, files) in walkdir(joinpath(root, "src")), f in files
+    for sub in ("src", "ext"), (dir, _, files) in (isdir(joinpath(root, sub)) ? walkdir(joinpath(root, sub)) : ()), f in files
         endswith(f, ".jl") || continue
         path = joinpath(dir, f); hashes[label * "/" * relpath(path, root)] = bytes2hex(sha256(read(path)))
     end
@@ -36,8 +36,20 @@ end
 module BackendChecks
 include("test_backend_hook.jl")
 end
+module OrthorhombicChecks
+include("test_ortho_drag.jl")
+end
+module DragExchangeChecks
+include("test_drag_exchange.jl")
+end
 module CheckpointContinuation
 include("test_resume.jl")
+end
+module ConservativeDiffusion
+include("test_heat_diffusion.jl")
+end
+module RegionalJoule
+include("test_regional_joule.jl")
 end
 module PCGZeroSource
 include("test_pcg_zero_rhs.jl")

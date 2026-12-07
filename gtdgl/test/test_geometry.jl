@@ -65,3 +65,22 @@ end
     # a plain bar: the link conductivity with the conducting nodes is the one of the bar, to the bit
     @test link_conductivity(gr, 0.01, 1.0; cond=conducting_nodes(gr, box_masks(gr))) == link_conductivity(gr, 0.01, 1.0)
 end
+
+using TOML
+@testset "Voxel spacing survives export and import" begin
+    for dy in (0.25, 0.5)
+        g = Grid(7, 6, 4; dx=0.5, dy=dy, dz=0.125)
+        f = copy(box_masks(g).f)
+        f[g.x1+1,g.y1+3,g.z1+2] = 0.375
+        f[g.x1+4,g.y1+1,g.z1+1] = 0.0
+        mktempdir() do dir
+            p = joinpath(dir, "mask.toml")
+            TDGL.write_voxels(p, f, g)
+            layer = only(TOML.parsefile(p)["shape"])
+            @test get(layer,"dy",layer["dx"]) == dy
+            result = build_masks(GeomSpec(GEOM_MODE="CUSTOM", geom_file=p), g)
+            box = (g.x1:g.x2,g.y1:g.y2,g.z1:g.z2)
+            @test result.f[box...] == f[box...]
+        end
+    end
+end

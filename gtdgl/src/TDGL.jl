@@ -13,7 +13,7 @@ using LinearAlgebra, Printf
 import JLD2
 using FFTW: plan_rfft, plan_irfft
 import FFTW
-import TOML
+import SHA, TOML
 
 export Band, Model, two_band, regime, equilibrium, nbands, stiffness, eps_band, sigma_dirty
 export Grid, Masks, box_masks, slab_thickness
@@ -24,7 +24,7 @@ export mirror_defects!, shift_defects!, apply_zmode!
 export check_f_shunt, check_my_symmetry, check_mx_symmetry, check_rz_symmetry
 export read_shape, rasterize_shape!, write_voxels
 export save_state, load_state, read_state, checkpoint_path, write_npy, film, open_extra, restore_open!
-export magnetization, count_vortices, band_currents, midplane_current, free_energy, dissipation, ghost_links, ghost_links_off!
+export magnetization, rectangular_flux, count_vortices, band_currents, midplane_current, free_energy, dissipation, intrinsic_power, ghost_links, ghost_links_off!
 export bracket_Ic, eta_bracket, efficiency, extract_Ic, symmetry_table
 export material, load_config, run_config, summary_dict, start_state
 export Protocol, Ladder, ladder, resume_ladder, ladder_done, run_ladders, brackets, delay_bracket, crossing_times, tui_status, tui_point, rung_rate, rung_time, eps_cycle, dt_release10

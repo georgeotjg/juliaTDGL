@@ -4,9 +4,9 @@
 #      (I + (dt/sigma_n) kappa^2 K) A^{n+1} = A^n + (dt/sigma_n) J_s^n - (dt/sigma_n) kappa^2 c
 #
 #  K the Yee curl-curl over the links field_increment! updates, c the boundary fields.  On
-#  tensor-product link ranges with dx = dy = dz, K is diagonalised by per-axis bases (the right
+#  tensor-product link ranges K acts on physical components Δθᵢ/hᵢ. Per-axis bases (the right
 #  singular vectors V of the 1D forward difference on nodes, cosine-like, and U = D V / s on
-#  edges, sine-like); per wavevector the block is |k|^2 I - k k^T and
+#  edges, sine-like) use singular values scaled by the inverse spacing. Per wavevector the block is |k|^2 I - k k^T and
 #  (I + a K)^{-1} = P_L + P_T / (1 + a |k|^2).  Direct and exact; dense products along each
 #  axis, no fill-in.  Only the transverse part of A is implicit: the longitudinal part (the
 #  contact conversion layers) still moves with J_s alone.
@@ -41,6 +41,7 @@ struct SepSolver
     Vy::Matrix{Float64}; Uy::Matrix{Float64}; sy::Vector{Float64}
     Vz::Matrix{Float64}; Uz::Matrix{Float64}; sz::Vector{Float64}
     a::Float64
+    metric::NTuple{3,Float64}   # h_x / h_i: converts a link angle to a common physical scale
     rx::NTuple{3,UnitRange{Int}}; ry::NTuple{3,UnitRange{Int}}; rz::NTuple{3,UnitRange{Int}}
     BX::A3r; BY::A3r; BZ::A3r
     fx::_Ax3; bx::_Ax3; fy::_Ax3; by::_Ax3; fz::_Ax3; bz::_Ax3
@@ -49,9 +50,11 @@ end
 function SepSolver(gr::Grid, a::Float64)
     (; Nx, Ny, Nz) = gr
     Vx, Ux, sx = _sep_bases(Nx - 1); Vy, Uy, sy = _sep_bases(Ny - 1); Vz, Uz, sz = _sep_bases(Nz - 1)
+    metric = (1.0, gr.dx/gr.dy, gr.dx/gr.dz)
+    sy .*= metric[2]; sz .*= metric[3]
     rx = (2:Nx-1, 2:Ny, 2:Nz); ry = (2:Nx, 2:Ny-1, 2:Nz); rz = (2:Nx, 2:Ny, 2:Nz-1)
     n(r) = length.(r)
-    SepSolver(Vx, Ux, sx, Vy, Uy, sy, Vz, Uz, sz, a, rx, ry, rz,
+    SepSolver(Vx, Ux, sx, Vy, Uy, sy, Vz, Uz, sz, a, metric, rx, ry, rz,
               zeros(n(rx)...), zeros(n(ry)...), zeros(n(rz)...),
               _Ax3(n(rx)..., n(rx)...), _Ax3(n(rx)..., n(rx)...),
               _Ax3(n(ry)..., n(ry)...), _Ax3(n(ry)..., n(ry)...),
@@ -64,17 +67,18 @@ function _sep_solve!(S::SepSolver)
     Y = _tx!(S.fy, S.BY, S.Vx, S.Uy, S.Vz)
     Z = _tx!(S.fz, S.BZ, S.Vx, S.Vy, S.Uz)
     sx, sy, sz, a = S.sx, S.sy, S.sz, S.a
+    myscale, mzscale = S.metric[2:3]
     @inbounds for mz in eachindex(sz), my in eachindex(sy), mx in eachindex(sx)
         k1, k2, k3 = sx[mx], sy[my], sz[mz]
         k2s = k1^2 + k2^2 + k3^2
         k2s == 0 && continue
         x1 = mx > 1 ? X[mx-1, my, mz] : 0.0
-        y1 = my > 1 ? Y[mx, my-1, mz] : 0.0
-        z1 = mz > 1 ? Z[mx, my, mz-1] : 0.0
+        y1 = my > 1 ? myscale * Y[mx, my-1, mz] : 0.0
+        z1 = mz > 1 ? mzscale * Z[mx, my, mz-1] : 0.0
         d = (k1*x1 + k2*y1 + k3*z1) / k2s; f = 1 / (1 + a*k2s)
         mx > 1 && (X[mx-1, my, mz] = k1*d + f*(x1 - k1*d))
-        my > 1 && (Y[mx, my-1, mz] = k2*d + f*(y1 - k2*d))
-        mz > 1 && (Z[mx, my, mz-1] = k3*d + f*(z1 - k3*d))
+        my > 1 && (Y[mx, my-1, mz] = (k2*d + f*(y1 - k2*d)) / myscale)
+        mz > 1 && (Z[mx, my, mz-1] = (k3*d + f*(z1 - k3*d)) / mzscale)
     end
     S.BX .= _tx!(S.bx, X, S.Ux', S.Vy', S.Vz')
     S.BY .= _tx!(S.by, Y, S.Vx', S.Uy', S.Vz')
@@ -235,7 +239,7 @@ function _apply_A!(S::PCGSolver, Nx, Ny, Nz)
     nothing
 end
 
-_dot3(a, b) = dot(a[1], b[1]) + dot(a[2], b[2]) + dot(a[3], b[3])
+_dot3(a, b, metric) = dot(a[1], b[1]) + metric[2]^2 * dot(a[2], b[2]) + metric[3]^2 * dot(a[3], b[3])
 
 function _precond!(z, r, S::PCGSolver)
     sp = S.sep
@@ -291,7 +295,7 @@ function implicit_curl!(s::State, S::PCGSolver)
     @. s.φx = s.θx + (s.φx - s.θx) / Dx
     @. s.φy = s.θy + (s.φy - s.θy) / Dy
     @. s.φz = s.θz + (s.φz - s.θz) / Dz
-    nb = sqrt(_dot3(b, b))
+    nb = sqrt(_dot3(b, b, sp.metric))
     nb == 0 && return _pcg_zero_update!(s, S)
     S.warm[1] || _precond!(x, b, S)
     S.warm[1] = true
@@ -302,23 +306,23 @@ function implicit_curl!(s::State, S::PCGSolver)
     scatter!(P, x); _apply_A!(S, Nx, Ny, Nz)
     for c in 1:3; r[c] .= b[c] .- gather(Q, c); end
     it = 0
-    if nb > 0 && sqrt(_dot3(r, r)) > S.tol * nb
+    if nb > 0 && sqrt(_dot3(r, r, sp.metric)) > S.tol * nb
         _precond!(z, r, S)
         scatter!(P, z)
-        rz = _dot3(r, z)
+        rz = _dot3(r, z, sp.metric)
         while it < S.maxit
             it += 1
             _apply_A!(S, Nx, Ny, Nz)
             pAp = 0.0
-            for c in 1:3; pAp += dot(gather(P, c), gather(Q, c)); end
+            for c in 1:3; pAp += sp.metric[c]^2 * dot(gather(P, c), gather(Q, c)); end
             α = rz / pAp
             for c in 1:3
                 x[c] .+= α .* gather(P, c)
                 r[c] .-= α .* gather(Q, c)
             end
-            sqrt(_dot3(r, r)) <= S.tol * nb && break
+            sqrt(_dot3(r, r, sp.metric)) <= S.tol * nb && break
             _precond!(z, r, S)
-            rz2 = _dot3(r, z); β = rz2 / rz; rz = rz2
+            rz2 = _dot3(r, z, sp.metric); β = rz2 / rz; rz = rz2
             for c in 1:3
                 gather(P, c) .= z[c] .+ β .* gather(P, c)
             end
@@ -357,15 +361,16 @@ function _precond32!(z, r, S::PCGSolver, f::PCGFast)
     BX .= r[1]; BY .= r[2]; BZ .= r[3]
     X = _tx32!(T[1], T[2], BX, BX, Ux, Vy, Vz); Y = _tx32!(T[3], T[4], BY, BY, Vx, Uy, Vz)    # in place (A is read first)
     Z = _tx32!(T[5], T[6], BZ, BZ, Vx, Vy, Uz)
+    myscale, mzscale = Float32.(sp.metric[2:3])
     @inbounds for mz in eachindex(sz), my in eachindex(sy), mx in eachindex(sx)
         k1, k2, k3 = sx[mx], sy[my], sz[mz]
         k2s = k1^2 + k2^2 + k3^2
         k2s == 0 && continue
-        x1 = mx > 1 ? X[mx-1, my, mz] : 0f0; y1 = my > 1 ? Y[mx, my-1, mz] : 0f0; z1 = mz > 1 ? Z[mx, my, mz-1] : 0f0
+        x1 = mx > 1 ? X[mx-1, my, mz] : 0f0; y1 = my > 1 ? myscale * Y[mx, my-1, mz] : 0f0; z1 = mz > 1 ? mzscale * Z[mx, my, mz-1] : 0f0
         d = (k1*x1 + k2*y1 + k3*z1) / k2s; g = 1 / (1 + a*k2s)
         mx > 1 && (X[mx-1, my, mz] = k1*d + g*(x1 - k1*d))
-        my > 1 && (Y[mx, my-1, mz] = k2*d + g*(y1 - k2*d))
-        mz > 1 && (Z[mx, my, mz-1] = k3*d + g*(z1 - k3*d))
+        my > 1 && (Y[mx, my-1, mz] = (k2*d + g*(y1 - k2*d)) / myscale)
+        mz > 1 && (Z[mx, my, mz-1] = (k3*d + g*(z1 - k3*d)) / mzscale)
     end
     z[1] .= _tx32!(T[1], T[2], BX, X, Uxt, Vyt, Vzt); z[2] .= _tx32!(T[3], T[4], BY, Y, Vxt, Uyt, Vzt)
     z[3] .= _tx32!(T[5], T[6], BZ, Z, Vxt, Vyt, Uzt)
@@ -386,7 +391,7 @@ function _implicit_curl_fast!(s::State, S::PCGSolver, f::PCGFast)
     @. s.φx = s.θx + (s.φx - s.θx) / Dx
     @. s.φy = s.θy + (s.φy - s.θy) / Dy
     @. s.φz = s.θz + (s.φz - s.θz) / Dz
-    nb = sqrt(_dot3(b, b))
+    nb = sqrt(_dot3(b, b, sp.metric))
     nb == 0 && return _pcg_zero_update!(s, S)
     if !S.warm[1]
         _precond!(x, b, S); f.have2[1] = false
@@ -407,27 +412,27 @@ function _implicit_curl_fast!(s::State, S::PCGSolver, f::PCGFast)
     _apply_A!(S, Nx, Ny, Nz)
     for c in 1:3; r[c] .= b[c] .- view(Q[c], rngs[c]...); end
     it = 0
-    if nb > 0 && sqrt(_dot3(r, r)) > S.tol * nb
+    if nb > 0 && sqrt(_dot3(r, r, sp.metric)) > S.tol * nb
         _precf!(z, r, S, f)
         for c in 1:3; fill!(P[c], 0.0); view(P[c], rngs[c]...) .= z[c]; end
         f.f32 && for c in 1:3; copyto!(f.zold[c], z[c]); end
-        rz = _dot3(r, z)
+        rz = _dot3(r, z, sp.metric)
         gather(full, c) = view(full[c], rngs[c]...)
         while it < S.maxit
             it += 1
             _apply_A!(S, Nx, Ny, Nz)
             pAp = 0.0
-            for c in 1:3; pAp += dot(gather(P, c), gather(Q, c)); end
+            for c in 1:3; pAp += sp.metric[c]^2 * dot(gather(P, c), gather(Q, c)); end
             α = rz / pAp
             for c in 1:3
                 x[c] .+= α .* gather(P, c)
                 r[c] .-= α .* gather(Q, c)
             end
-            sqrt(_dot3(r, r)) <= S.tol * nb && break
+            sqrt(_dot3(r, r, sp.metric)) <= S.tol * nb && break
             _precf!(z, r, S, f)
-            rz2 = _dot3(r, z)
+            rz2 = _dot3(r, z, sp.metric)
             if f.f32                                   # flexible β = r·(z − z_old)/rz_old
-                β = (rz2 - _dot3(r, f.zold)) / rz
+                β = (rz2 - _dot3(r, f.zold, sp.metric)) / rz
                 for c in 1:3; copyto!(f.zold[c], z[c]); end
             else
                 β = rz2 / rz

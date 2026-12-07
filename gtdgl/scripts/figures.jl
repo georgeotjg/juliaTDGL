@@ -84,15 +84,17 @@ for (p, desc) in states
         wnpy("vort$(µ)_xy_$tag.npy", Int64.(nmap))
     end
     # the supercurrent density of all bands on the x–y cut, from the links to the nodes (the mean of the two links of each
-    # axis; one at the faces), for the streamlines; with the sign of the applied current (+J along +x), the opposite of
-    # Im(Ψ* U Ψ), as the Iband columns of the rungs
+    # axis; one at the faces), for the streamlines; with the port sign (positive drive flows toward −x), the opposite of
+    # Im(Ψ* U Ψ), whereas band_currents reports the coordinate sign.  Uses supercurrent!(s, st) so anisotropic m_axes, regional materials
+    # (st.mt.ρ) and interband drag (st.dragν) match the solver identically.
+    TDGL.supercurrent!(s, st)
     jx = zeros(x2 - x1 + 2, y2 - y1 + 2); jy = zero(jx)
-    for µ in 1:N, (b, j) in enumerate(y1:y2+1), (a, i) in enumerate(x1:x2+1)
-        G = s.G[µ]; w = st.w[µ]; k = kc
-        lx(ii) = -w * imag(conj(G[ii,j,k]) * s.Vx[ii,j,k] * G[ii+1,j,k]) / gr.dx
-        ly(jj) = -w * imag(conj(G[i,jj,k]) * s.Vy[i,jj,k] * G[i,jj+1,k]) / gr.dy
-        jx[a, b] += i == x1 ? lx(i) : i == x2 + 1 ? lx(i - 1) : (lx(i - 1) + lx(i)) / 2
-        jy[a, b] += j == y1 ? ly(j) : j == y2 + 1 ? ly(j - 1) : (ly(j - 1) + ly(j)) / 2
+    k = kc; has_mt = st.mt !== nothing
+    lx(ii, jj) = -(has_mt ? 1.0 : mk.τx[ii, jj, k]) * s.Jx[ii, jj, k] / gr.dx
+    ly(ii, jj) = -(has_mt ? 1.0 : mk.τy[ii, jj, k]) * s.Jy[ii, jj, k] / gr.dy
+    for (b, j) in enumerate(y1:y2+1), (a, i) in enumerate(x1:x2+1)
+        jx[a, b] = i == x1 ? lx(i, j) : i == x2 + 1 ? lx(i - 1, j) : (lx(i - 1, j) + lx(i, j)) / 2
+        jy[a, b] = j == y1 ? ly(i, j) : j == y2 + 1 ? ly(i, j - 1) : (ly(i, j - 1) + ly(i, j)) / 2
     end
     wnpy("jx_xy_$tag.npy", jx); wnpy("jy_xy_$tag.npy", jy)
     # the supercurrent of each band through every plane of x links between the contacts

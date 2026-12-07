@@ -93,14 +93,17 @@ end
 od = joinpath(dir, @sprintf("%s_%s_%g", conf === nothing ? "refine" : "confirm", lab, S)); mkpath(od)
 isfile(joinpath(od, "output", "rungs_$lab.csv")) && error("$od already holds a ladder of $lab")
 cp(joinpath(dir, "run.toml"), joinpath(od, "run.toml"); force=true)
+isfile(joinpath(dir, "scheme_defaults.toml")) &&
+    cp(joinpath(dir, "scheme_defaults.toml"), joinpath(od, "scheme_defaults.toml"); force=true)
 TDGL._keep_shape(c, od)
 pr = c.protocol
 pr = Protocol(; (k => getfield(pr, k) for k in fieldnames(Protocol))..., keep_rung_states=true,
              t_confirm_GL=conf === nothing ? pr.t_confirm_GL : conf)
 st = TDGL.Stepper(c.model, c.grid, c.masks; c.scheme...)
-s, _ = load_state(start[3], c.grid)
+s, w = load_state(start[3], c.grid)
+TDGL._restore_rung_fields!(st, w)
 @printf("%s %s: %s: %s\n", basename(abspath(dir)), lab, what, string(round.(Jl; digits=5)))
-L = ladder(st, s, pol .* Jl; H=c.H, label=lab, pr=pr, out_dir=od)
+L = ladder(st, s, pol .* Jl; H=c.H, label=lab, pr=pr, out_dir=od, seed_history=w)
 for (a, v, w) in zip(L.J, L.V, L.conv); @printf("%s %s J=%+.5f V=%+.4e %s\n", basename(abspath(dir)), lab, a, v, w); end
 
 # the bracket from all the rungs, and η if the other polarity has one

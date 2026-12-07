@@ -1,0 +1,55 @@
+<!-- file: examples.html | nav: Examples | title: Examples | sections: table|The run files;wedge|The notched box;cable|A sculpted nanowire;materials|Materials per region;more|KWT, heat, three bands -->
+<h1>Examples</h1>
+<p class="lead">One run file per option in <code>gtdgl/examples/</code>, each run by one command. Timings are historical examples on one laptop core. The
+short ones are demonstrations of an option, not measurements.</p>
+<pre><code>OPENBLAS_NUM_THREADS=1 julia --project=gtdgl gtdgl/scripts/run.jl gtdgl/examples/&lt;file&gt;.toml</code></pre>
+
+<h2 id="table">The run files</h2>
+<table>
+<tr><th>file</th><th>what it shows</th><th>time</th></tr>
+<tr><td><code>wedge_k25.toml</code></td><td>the two-band notched box at κ = 25 and H = 0.03 H<sub>c2</sub></td><td>minutes</td></tr>
+<tr><td><code>kwt_k2.toml</code></td><td>KWT with γ̃ = 10 at κ = 2 and the onset by the delay: (0.73, 0.74] and (0.75, 0.76], η = −1.3 %</td><td>~1 h (35 min in two processes)</td></tr>
+<tr><td><code>open_k2.toml</code></td><td>the open boundary of the self-field</td><td>13 min</td></tr>
+<tr><td><code>insulating_k2.toml</code></td><td>the insulating buffer (<code>sigma_vac</code>): all of the current crosses the sample</td><td>35 min</td></tr>
+<tr><td><code>heat_k25.toml</code></td><td>heat with Joule and a contact margin, and drag: (0.3, 0.4] and (0.5, 0.6]</td><td>16 min</td></tr>
+<tr><td><code>three_bands.toml</code></td><td>three bands with frustrated couplings: the time-reversal-breaking state</td><td>6 min</td></tr>
+<tr><td><code>cable_k2.toml</code></td><td>a sculpted sample: a nanowire in vacuum along the current</td><td>10 min</td></tr>
+<tr><td><code>bicapa_tunel.toml</code></td><td>a material per region: a tunnel-coupled bilayer (t = 0.2)</td><td>2 min per polarity</td></tr>
+<tr><td><code>metal_una_banda.toml</code></td><td>a two-band superconductor with a one-band normal-metal lead; the σ condensate enters the metal by proximity</td><td>minutes</td></tr>
+</table>
+
+<h2 id="wedge">The notched box</h2>
+<p>A box of two bands with a wedge cut into its face y1. With the field along z and the current along x, vortices enter through y1 for
++J and through y2 for −J. The notch lowers the barrier on one side only, so the two onsets differ.</p>
+<figure><img src="img/vortex.gif" alt="Vortices born at the tip of the notch cross the box for positive current; for negative current of the same magnitude almost none cross" loading="lazy">
+<figcaption><code>wedge_k25.toml</code> at |J| = 0.44: +J on top, −J below. For +J the vortices are born at the tip and cross; for −J at the
+same |J| almost none do.</figcaption></figure>
+
+<h2 id="cable">A sculpted nanowire</h2>
+<p>A disc of radius 2.75 ξ along the current, with vacuum around it and leads of its own section. The vacuum needs the insulating
+buffer. J is the current density, so the cable carries J times its meshed section.</p>
+<figure><img src="img/film_nanowire.png" alt="A frame of a 3D film: a vortex of the sigma band crossing a notched nanowire carved in vacuum, with the mid plane coloured by the order parameter and the supercurrent lines" loading="lazy">
+<figcaption>A frame of <code>scripts/film.jl</code>: a vortex of the σ band crossing a notched nanowire carved in vacuum. On the left, in
+3D, the outline of the cylinder, the mid plane coloured by |Ψ<sub>σ</sub>|² and the supercurrent in white; on the right, the mid
+plane from above and the vortex plaquettes against time.</figcaption></figure>
+
+<h2 id="materials">Materials per region</h2>
+<p><code>bicapa_tunel.toml</code> stacks two slabs of 3 ξ along z: the two-band model at κ = 2 below, and above it a slower material
+with a quarter of the diffusivity in both bands and a weaker σ band. A barrier of transparency 0.2 joins them. The shape file names
+the upper region <code>material = "lenta"</code>, and the run file defines it in a <code>[materials.lenta]</code> table: inline bands,
+or a material file of the catalogue (<code>file = "mgb2_dirty.toml"</code>).</p>
+<figure><img src="img/editor_bilayer_iso.png" alt="The 3D view of the shape editor: a box whose upper half is another material, drawn in orange over the blue superconductor, with a notch on its lower front face" loading="lazy">
+<figcaption>The same idea in the shape editor: the upper half of the box is another material (orange), with a notch on its face y1.
+Each material has its colour in the views, the 3D model and the legend.</figcaption></figure>
+
+<h2 id="more">KWT, boundaries, heat, three bands</h2>
+<ul>
+<li><code>kwt_k2.toml</code>: KWT in both bands raises the onset by the conversion partition. The stepper turns on the rotating frame
+and the stabilised stages by itself.</li>
+<li><code>open_k2.toml</code>: the faces see the free-space field of the screening currents, which a mirror face suppresses at small κ.
+The two polarities separate more.</li>
+<li><code>heat_k25.toml</code>: a temperature field with the Joule term and the contact layers left out of the source, and interband
+drag. A rung whose temperature passes the cut closes <code>T</code> and ends the ladder.</li>
+<li><code>three_bands.toml</code>: three identical bands with equal repulsive couplings. The phases settle at 0 and ±2π/3, and
+|Ψ|² = 1 + |γ| per band.</li>
+</ul>

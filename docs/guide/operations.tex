@@ -1,0 +1,146 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}\usepackage{lmodern,amsmath,amssymb,geometry}\geometry{a4paper,margin=25mm}
+\usepackage[hidelinks]{hyperref}
+\usepackage{booktabs}
+\pdftrailerid{}
+\setlength{\emergencystretch}{2em}
+\begin{document}\pagestyle{plain}
+{\small juliaTDGL \quad / \quad Edition 2.2.0}\par\bigskip
+{\huge Running and checking a calculation}\par\smallskip
+{\large CPU, accelerator and restart workflow}\par\bigskip
+\section*{Start with the contact example}
+Use Julia 1.13. From the root of the extracted distribution, the following commands instantiate the package, read a shape with a weak rectangular region and save both polarities to a new run directory.
+\begin{small}\begin{verbatim}
+export JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+julia --project=gtdgl -e 'using Pkg; Pkg.instantiate()'
+julia --project=gtdgl gtdgl/scripts/run.jl \
+    examples/contact/run.toml --dir runs/contact
+\end{verbatim}\end{small}
+Use the same input, run directory and the option \texttt{--resume} to continue a stopped ladder. Preserve the restart directory, input shape, protocol, software revision and the resulting histories. An already completed polarity can be read without recomputing it. Short windows in this example exercise the workflow.
+\section*{Choose an execution route}
+Choose native CPU, strict CUDA, KA-CPU or auto in the terminal menu or with the common launcher. For CUDA, first set up an external application project as described in \texttt{gpu/TDGLGPU/README.md}. This command requires NVIDIA hardware.
+\begin{small}\begin{verbatim}
+# Start the menu
+julia utilidades/scripts/tdgl_tui.jl
+# Or launch directly
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml \
+    --dir runs/gpu --backend cuda
+# Equivalent hardware option: --require-gpu
+\end{verbatim}\end{small}
+Check the device name and accelerated and fallback step counts. Solver and backend selection are separate from the geometry and current protocol. Host-side activities include I/O and open-boundary updates.
+\section*{Interpret time and power}
+Refine the physical timestep at fixed readout time. For multistage band updates, the displacement between two endpoint states only approximates integrated intrinsic dissipation. Thermal feedback and activation of a clamp can affect the trajectory. In the fixed-step thermal update, the electrical link difference belongs to the preceding interval; QP power uses the current elliptic solve. For driven runs, track boundary work separately from dissipative power. Archive absolute tolerances and local observables near hotspots and phase slips.
+
+\newpage\section*{Assemble the mesh and the model}
+The material table describes a reference material and its bands. The mesh table sets the number of sample cells and the spacings. Set \texttt{dy} and \texttt{dz} to override their default \texttt{dx}. Padding adds cells outside the sample. A custom shape lives next to the run TOML or in the bundled shape catalogue. In \texttt{examples/contact/}, the saved rectangle has $f=0.45$. The mesh has $12\times8\times4$ sample cells at $h=0.5$. The rectangle weakens local condensation while preserving normal conduction. Voxel TOML layers store their own spacings, with $h_y=h_x$ for files that omit \texttt{dy}. The browser editor draws square $x$--$y$ cells with independent depth. For $h_x\ne h_y$, edit the TOML directly. Inspect the raster after changing $h$. A narrow feature can gain or lose an entire row even if its nominal width is constant.
+\begin{small}\begin{verbatim}
+using TDGL
+c = load_config("examples/contact/run.toml")
+@assert minimum(c.masks.f) < 1
+st = Stepper(c.model, c.grid, c.masks; c.scheme...)
+s = initial_state(c.model, c.grid, c.masks, c.H)
+step!(s, st; H=c.H, HJ=selffield(st, 0.2))
+k = div(c.grid.z1+c.grid.z2, 2)
+flux = rectangular_flux(s.hz,c.grid,k; x=(0.5,1.5), y=(0.5,1.5))
+\end{verbatim}\end{small}
+\paragraph{Heterostructures.} Name the material of a shape element and supply its \texttt{[materials.name]} table. In \texttt{gtdgl/examples/bicapa\_tunel.toml} the two layers have distinct coefficients and the interface has reduced transparency for the band gradients. A normal-conductivity contrast and a superconducting transparency control different operators. In a carved vacuum region the band update omits the links crossing the free surface. With a normal inclusion at $f=0$, those links may still conduct. The constructor rejects heat or drag with sculpted vacuum; inspect these checks before composing examples.
+\paragraph{Physical time and observation planes.} Set \texttt{delta\_v} in cells for the voltage planes, and verify that both planes lie at the intended physical positions after refinement. Hold $t_{\rm obs}$, the sample dimensions and the ramp duration fixed when comparing meshes. Record $dt$, internal band stages and the actual number of accepted TDGL steps. A constant number of cycles need not represent a constant physical observation time. The summary and \texttt{run.toml} archive complementary parts of the configuration.
+
+\newpage\section*{Advance the fields without changing the question}
+For the basic band update, let $R_\mu$ be the force evaluated on the lattice. Euler advances $\psi_\mu$ by $dt\,R_\mu/\Gamma_\mu$ for ordinary TDGL. A homogeneous grid mode with rate $\lambda>0$ has amplification $1-\lambda dt$, whereas physical decay has amplification $\exp(-\lambda dt)$. Matching stability alone permits large rate errors. Split physical intervals retain time meaning; the internal Legendre or Chebyshev recurrence stages form a stability polynomial.
+\paragraph{Stabilized updates.} For the first-order damped Chebyshev construction with $m$ stages, a linear eigenmode of a frozen operator sees
+\[
+ R_m(z)=T_m(\omega_0+\omega_1z)/T_m(\omega_0),\quad
+ \omega_0=1+\varepsilon/m^2,\quad \omega_1=T_m(\omega_0)/T'_m(\omega_0).
+\]
+Here $z=-\lambda dt$. It reproduces the slope at the origin while extending the stable real interval. The condensate update, interband terms, QP phase turn and electromagnetic solve compose one step. Stability of an isolated polynomial leaves the stability and accuracy of that composition to be checked. Evaluate the observable of interest at common physical times. In stiff KWT dynamics compare both local phase and amplitude.
+\paragraph{Implicit field solve.} On an isotropic Cartesian grid the homogeneous curl--curl operator separates by axis. A mode parallel to its discrete wavevector has zero curl. A transverse mode is damped by $1/(1+a|k_h|^2)$ with the corresponding discrete wavenumber and coefficient $a$. A material-dependent link conductivity replaces the identity by a diagonal operator and the solver uses PCG with a separable preconditioner. Save the tolerance and refinement results when comparing precise event times. A preconditioner can change the runtime at a prescribed residual without changing the intended field equation.
+\paragraph{Open boundary and restart.} The requested physical interval is \texttt{open\_every}. The stepper rounds its ratio to $dt$ to the nearest integer and enforces at least one integration step between target updates. Link-history extrapolation and interpolation of the magnetic faces enter subsequent steps. Use the saved ladder restart to resume the same protocol. Changing $dt$ or the update period after loading the static fields requires an explicit treatment of both clocks. The distributed stepping route uses a fixed physical step for a given stepper.
+
+\newpage\section*{Read a checkpoint and test the energy budget}
+\begin{small}\begin{verbatim}
+using TDGL
+c = load_config("runs/contact/run.toml")
+state, meta = load_state("runs/contact/restart/state_J+.jld2", c.grid)
+@assert meta["nbands"] == length(state.G)
+k = c.grid.z1+1
+println(rectangular_flux(state.hz,c.grid,k; x=(0.,1.), y=(0.,1.)))
+\end{verbatim}\end{small}
+The plane is one grid spacing above the lower material face. Explicit bounds can cut a plaquette, so a mesh comparison can use exactly the same aperture. Checkpoint files include the completed rung and additional data needed by the protocol. \texttt{load\_state} exposes the fields and metadata for analysis. \texttt{--resume} follows the ladder continuation logic with its saved solver history. Re-seeding a new simulation from an amplitude map has a different physical interpretation.
+\paragraph{Driven electromagnetic work.} In inner-product coordinates for the active links, let $K=C^*C$ include the magnetic stiffness, let $D$ denote the link conductivity and let $b$ contain the imposed boundary term. Set $a_1=a_0+\Delta a$. For the implicit equation $D\Delta a/dt=j^*+b-Ka_1$, testing with $\Delta a$ gives
+\[
+ \Delta F_m+\frac{\Delta a^TD\Delta a}{dt}
+ +\frac12\Delta a^TK\Delta a=(j^*+b)^T\Delta a,
+ \qquad F_m=\tfrac12a^TKa .
+\]
+A linear-solver residual contributes its own work. With the $F_m$ normalization shown, the second term is electrical work over the completed step and the third is backward-Euler damping. Deposit only the physical power selected by the thermal model. Compare the same active plaquettes and the same imposed-face time level on both sides.
+\paragraph{Local heat and time resolution.} For constant positive metric $M$ the integral of $\|v\|_M^2$ exceeds the squared endpoint displacement divided by $dt$ by $\int\|v-\bar v\|_M^2dt$ for the exact trajectory. For a single exponential mode the ratio of the endpoint estimate to the integrated heat is $2\tanh(\lambda dt/2)/(\lambda dt)$. A numerical endpoint can introduce bias of either sign. KWT also changes the metric with the state. Refine at fixed final time and compare the spatial source near an interface or hot spot. Record the work reaching the contacts, energy removed by the bath and clipping separately. The native source samples the preceding electric interval. Completed-interval deposition and automatic step selection remain experimental.
+
+\newpage\section*{Choose hardware and reproduce an observable}
+\paragraph{Terminal menu on Linux.} Press \texttt{l}, choose an example or enter a TOML path, then select \texttt{cpu}, \texttt{cuda}, \texttt{ka-cpu} or \texttt{auto}. A CLI run accepts the same choice via \texttt{--backend} or the \texttt{backend} key in \texttt{[run]}. With native CPU, two separate CPU IDs can run opposite current polarities concurrently. On CUDA, one Julia process runs both polarities and a supplied CPU set pins its host work. The menu records the selection in \texttt{launch.txt}. With no recorded backend, the launcher reads the configuration and defaults to native CPU. Read \texttt{TUI\_launch.log} for errors as well as the device, accelerated step count and fallback count. An accepted launch request means the process was started. Validation of GPU execution requires the backend evidence from a run with positive step count.
+\paragraph{NVIDIA from the command line.} Point \texttt{TDGL\_CUDA\_PROJECT} at the external application containing CUDA.jl and both distributed packages. Test \texttt{CUDA.functional()} on the target machine. The same run file works with \texttt{--backend cuda}, \texttt{--backend ka-cpu} for kernel checks, or \texttt{--backend cpu}. The film tool advances its replay on CPU and scans the volume for vortices at each sample.
+\paragraph{Performance measurement.} Warm the compiler before timing. Hold the physical interval, mesh, precision, input state, flags, tolerances, diagnostic cadence and output policy fixed. Record the cost of host synchronization and transfers separately from the kernels. Report local or integrated errors alongside elapsed time. Repeatedly exporting a full field to evaluate one scalar can dominate a small run. The optional backend README and its historical validation tables state which paths were exercised on a physical device.
+\paragraph{A reproducible measurement record.} Archive the shape, material definitions, mesh and drive, the actual software revision, all input flags, the observation plane and aperture and a checkpoint at the start of the measurement. Differentiate readout delay from the duration of a topological crossing. Store band-resolved measurements when a voltage criterion can miss a crossing of another band. If the two polarities are run independently, verify that both produced a completed checkpoint before quoting a paired bracket. The short contact example exercises infrastructure; choose windows and resolution using the time scales of the target material and protocol.
+\paragraph{Compatibility.} The distributed configuration parser and the stepper check terms at construction. Heat combined with stochastic forcing and drag on sculpted vacuum are two rejected combinations. The separable implicit field solve accepts rectangular cells. Set the band masses independently of the mesh spacings. Historic tags and the archived generalized-solver manual are available for reproduction of earlier measurements.
+
+\newpage\section*{Choose a step and a boundary protocol}
+For an isotropic nearest-neighbour Laplacian the largest magnitude of its Fourier symbol is bounded by $4\sum_a h_a^{-2}$. In one uniform band a local estimate of the reaction curvature is $3\beta P^2-\varepsilon$ at equilibrium. These estimates enter the stability bound together with $g/\Gamma$ and the KWT factor. Refining all three axes doubles the linear size and multiplies the volume by eight. At fixed physical duration an explicit diffusive bound can require four times as many steps. This estimate excludes solver, cache, transfer and I/O costs; measure them on the chosen grid.
+
+\paragraph{Band stages.} For the first-order Legendre recurrence, $q=m(m+1)/2$ and $E$ is an Euler evaluation at $dt/q$:
+\[
+ Y_0=\psi^n,\quad Y_1=E(Y_0),\quad
+ Y_j=\frac{2j-1}{j}E(Y_{j-1})+\frac{1-j}{j}Y_{j-2}.
+\]
+The nominal stage abscissae determine where interpolated links enter. Squared changes between recurrence stages do not integrate a positive physical heat trajectory. The Chebyshev alternative on page 3 uses damping to limit internal extrema. For a proposed larger step compare the accepted event time, nodal temperature and physical delay at the same drive. If heat feeds back into the reaction, rerun the coupled problem when making this comparison.
+
+\paragraph{Implicit magnetic solve.} On a uniform rectangular mesh, the homogeneous solver separates longitudinal and transverse components using the physical link increments $\Delta\varphi_\alpha/h_\alpha$. Spatially varying conductivity is stored on staggered links. The positive operator for the implicit solve combines a diagonal link term and a curl--curl term. A separable approximation serves as the PCG preconditioner. The residual measures an algebraic defect; it must be compared with the accuracy needed for the physical measurement. Reduce the tolerance on a short matched trajectory, then compare a flux aperture or a local hotspot. Retain the same boundary-update cadence in physical time when refining $dt$.
+
+\paragraph{Spatial and temporal refinement.} Rebuild the same physical shape at each resolution. Record which cells and surfaces changed and keep the contacts, aperture and observation plane at their physical locations. First halve the time step on one fixed grid, then compare grids at matched readout times. Fixing only the number of steps changes the drive duration. A state interpolated to another mesh requires consistent links and magnetic history before its first transient can be interpreted.
+
+\newpage\section*{Use the configuration, interpret the output}
+The following shipped inputs isolate distinct effects. Load one with \texttt{load\_config}, inspect the scheme and construct its stepper before choosing the duration of a physical campaign.
+\begin{description}
+\item[\texttt{kwt\_k2.toml}] Band relaxation and phase rotation in a notched sample. Compare amplitudes near the contacts as well as the first-slip time.
+\item[\texttt{open\_k2.toml}] Screening currents and an open magnetic boundary. Compare nominal field, imposed faces and an interior plaquette map.
+\item[\texttt{bicapa\_tunel.toml}] Regional band coefficients and interfacial transparency. Measure proximity profiles on both sides of the interface.
+\item[\texttt{metal\_una\_banda.toml}] A material with an absent band. Check which relative-potential unknowns remain active.
+\item[\texttt{three\_bands.toml}] Frustrated Josephson couplings. Measure phase differences away from zeros and identify the selected branch from its actual state.
+\end{description}
+In \texttt{[material]}, \texttt{sigma\_n} sets normal conduction; band masses set stiffness. \texttt{[materials.name]} identifies the material of a named region. \texttt{[geometry]} and its shape file define where these coefficients act. \texttt{[scheme]} selects field treatment, QP and integration options. \texttt{[heat]} supplies diffusivity, source fraction, bath, contact margin and cut. \texttt{[protocol]} sets the physical windows and sampling criteria, while \texttt{[run]} specifies the current ladder and field. The site's Reference tab lists defaults and Julia entry points.
+
+\paragraph{Output and restart.} Read \texttt{output/rungs\_J+.csv} and its negative counterpart together with \texttt{STATUS.txt}. A missing polarity or an unresolved point constrains which bracket can be reported. \texttt{scheme\_defaults.toml} preserves the starting scheme. With \texttt{keep\_rung\_states=true}, a retained rung can seed a replay and a matched observation at the next current. The bundled contact check compares the final band arrays, links, magnetic field and voltage histories after such a replay.
+
+\paragraph{Provenance across launches.} A CLI invocation with an output directory writes its completed execution record under \texttt{output/executions/}. The records distinguish input/checkpoint digests, the core source digest, Julia, the active environment manifest and the selected backend. Accelerator runs also record device or portable CPU identity, counters and the accelerator source digest. Each completed launcher call records the hashes and ladder status of its output checkpoints for the selected polarities. Match these hashes to the next resume record when following a state across directories or revisions. Launches stopped by a process crash may have only a launcher log. Verify distributed files with \texttt{sha256sum -c SHA256SUMS} in the extracted root. The manifest digest identifies the catalogue. Installing optional CUDA changes the accelerator environment. Check the original extraction before installation and save the resolved Project and Manifest with the run. An external Julia project may supply CUDA while resolving both packages from the extracted distribution. Set \texttt{TDGL\_CUDA\_PROJECT} to its path for the menu.
+
+\paragraph{Numerical references.}
+Meyer, Balsara and Aslam derive the Legendre stability polynomials for parabolic
+operators and discuss the effect of combining operators
+(\href{https://doi.org/10.1016/j.jcp.2013.08.021}{J. Comput. Phys. 257, 594--626}).
+Sommeijer, Shampine and Verwer describe Chebyshev stabilization and error control
+for parabolic PDEs (\href{https://ir.cwi.nl/pub/109}{J. Comput. Appl. Math. 88, 315--326}).
+For noise placed inside a recurrence, Abdulle, Almuslimani and Vilmart study
+weak convergence and invariant measures in
+\href{https://doi.org/10.1137/17M1145859}{SIAM/ASA J. Uncertainty Quantification (2018)}.
+The coefficients and splitting used in a juliaTDGL trajectory are specified by
+the saved scheme. Test the decay rate or stationary variance for that composed update.
+
+
+\newpage\section*{Selecting a boundary for an experiment}
+Specify what current the exterior field is intended to enclose. With \texttt{slab}, the face values impose the historical slab self-field; a conducting buffer can then carry part of the injected current. With \texttt{bar}, the imposed self-field corresponds to the nominal rectangular cross section. With \texttt{open}, the solver adds the magnetic field of the departure from the reference bar current. It evaluates a discrete free-space Green convolution and updates exterior face targets at intervals. This extension is magnetostatic. A finite \texttt{sigma\_vac} in the exterior still affects the transient of the field solver.
+
+\paragraph{A comparison at fixed drive.} Save the shape, spacing, bias, applied field history, and the integration and face update intervals. Hold the material shape and current cross section fixed when increasing exterior padding. For a field change, specify the physical ramp duration and the phase of the boundary clock on restart. Compare the first arrival time of a vortex, its travel time between two interior contours, and the later flux at the same bias. The clock can perturb the waiting time near a switching boundary even when two runs reach the same final sector.
+
+\paragraph{Spatial and temporal resolution.} Refining a Cartesian representation changes the sampled interface, the fastest diffusion scale and often $dt$. Prescribe the same physical measurement window, preparation and aperture. Check an integrated observable and a local one, for example an onset bracket paired with the minimum band density near the first crossing. In the homogeneous explicit diffusion limit, the largest decay rate contains $4\sum_i g_{\mu i}/(\Gamma_\mu\Delta x_i^2)$. Halving every spacing can thus require four times as many steps just to cover the same interval. KWT phase relaxation, local reaction and explicit thermal terms add their own constraints. An implicit electromagnetic solve removes one field stability restriction. It still introduces temporal damping and a solver residual. Inspect both when comparing a switching transient.
+
+\paragraph{Fluctuations.} In a stationary thermal test record the physical volume, noise temperature, time step, number of independent trajectories and seed protocol. For a relaxation observable compare a correlation time as well as the variance. Stiff KWT modes can overheat with an endpoint noise kick at a coarse step. A stable deterministic amplification factor does not guarantee the intended variance. Compare with smaller physical steps and the supported noise discretization for that configuration. A run driven by transport current is generally out of equilibrium.
+
+\newpage\section*{Choosing a saved state for a new measurement}
+A closed current rung records a particular history. Start an onset refinement below the first flowing point from a retained silent state, and sample intermediate currents using the same physical windows. A narrower current grid with an unchanged short window need not improve the estimate of a delayed slip. For a retrapping measurement, start instead from the flowing end of the upward branch. Decrease the magnitude of the current until the flow dies out. Quote the two branches and brackets separately. The Julia commands and their output folders are listed on the Tools page.
+
+\paragraph{A magnetic loop.} The program \texttt{gtdgl/scripts/mh.jl} reads a run file and walks $H$ at fixed $J$. Each point uses the state reached at the previous field. Inspect \texttt{output/mh.csv} in acquisition order: its branch, $M=\langle B_z\rangle-H$ on the sample block, band densities and vortex counts distinguish reversible screening from a change in vortex content. Preserve the sign convention and averaging volume when comparing geometries. An experimental magnetic moment requires an additional geometric and units conversion.
+
+\paragraph{A movie with a physical clock.} \texttt{figures.jl} extracts numerical arrays from selected checkpoints; optional Python renderers produce the static plots. \texttt{film.jl} replays from a selected state and can keep frames around changes in the vortex map. Read the time coordinates in the VTK collection before measuring a transit time. A long waiting interval can occupy very few display frames. Save the run file, seed state, polarity, current, replay interval and sampling window with a derived animation. The HTML viewer, VTK fields and event counts serve different measurement needs.
+
+\paragraph{On a shared cluster.} Instantiate the project on the target machine and submit \texttt{examples/slurm\_job.sh} from the extracted root with a run TOML and a persistent output directory as its two arguments. Resubmit with a third argument \texttt{--resume} after a completed rung. Use a different output directory for each independent array task. The example selects one Julia and one BLAS thread. The wall-time and memory reservation are site choices; the archive reports local execution of the job body. For a GPU allocation use the strict CUDA launcher after verifying the device on the allocated node.
+
+\end{document}

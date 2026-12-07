@@ -159,8 +159,8 @@ factor multiplies the tangential increments by s = √(1+γ̃²|Ψ|²), and the 
 end
 
 function _band_pass!(D::A3c, S::A3c, s::State{N}, µ::Int, Vx, Vy, Vz, cf::BandCoef{N},
-                     st::Stepper{N}, dr) where N
-    gr = st.grid; f = st.masks.f; hard = st.hard; G = s.G
+                     st::Stepper{N}, dr, G=s.G) where N
+    gr = st.grid; f = st.masks.f; hard = st.hard
     a = st.model.bands[µ].a
     θ = st.heat === nothing ? nothing : st.heat.θ
     mk = st.masks
@@ -207,8 +207,22 @@ _dragof(st::Stepper, µ::Int, n::Real) = st.drag === nothing ? nothing :
 # gauge, so the cap and the threshold only decide where the frame helps.
 const _ROT_MIN2 = 1e-3       # |Ψ|² under which ω̂ = 0 (vortex cores, the normal metal)
 const _ROT_MAXDT = 0.5       # |ω̂| dt is capped there
-_frame_passes(st) = st.noise === nothing ? 0 : 2   # with noise the rate is low-passed
+_frame_passes(st) = (st.noise !== nothing || st.drag !== nothing) ? 2 : 0   # with noise or drag the rate is low-passed
 _kwt_rot(st) = st.noise !== nothing                 # with noise the KWT increment is applied as a rotation
+
+# Other bands are held at t_n in laboratory coordinates during a band stage.
+# Their representation in the frame of band µ is exp(-i Ωµ τ) Gν(t_n),
+# including the neighbours in the drag stencil. A separately advanced Gν
+# would additionally carry its own rotation; this split has no such predictor.
+function _frame_sources!(scratch, G::NTuple{N}, µ, Ω, τ) where N
+    (iszero(τ) || isempty(scratch)) && return G
+    ntuple(N) do b
+        b == µ && return G[b]
+        dst = scratch[b]
+        @. dst = G[b] * cis(-Ω * τ)
+        dst
+    end
+end
 
 function _frame_rate!(Ω::A3r, C::A3c, Y::A3c, h::Float64, dt::Float64, gr::Grid; passes::Int=0, buf::A3r=Ω)
     passes > 0 && return _frame_rate_smooth!(Ω, C, Y, h, dt, gr, passes, buf)
@@ -392,7 +406,8 @@ function _band_substeps!(s::State{N}, st::Stepper{N}, µ::Int, n::Int) where N
     rot = st.rotframe; Ω = st.ws.Ω; h = st.dt / n
     for m in 1:n
         dst = iseven(n - m) ? F : W
-        _band_pass!(dst, src, s, µ, Lx, Ly, Lz, cf, st, dr)
+        G = _frame_sources!(st.ws.cross, s.G, µ, Ω, (m-1)*h)
+        _band_pass!(dst, src, s, µ, Lx, Ly, Lz, cf, st, dr, G)
         rot && (m == 1 ? _frame_rate!(Ω, dst, src, h, st.dt, gr; passes=_frame_passes(st), buf=st.ws.Ωs) : _frame_term!(dst, src, Ω, h, gr; turn=_kwt_rot(st)))
         if m < n
             st.extrap && _advance_links!(Lx, Ly, Lz, Rx, Ry, Rz, gr)
@@ -486,7 +501,9 @@ function _band_rkl!(s::State{N}, st::Stepper{N}, µ::Int, ns::Int) where N
             rot && _frame_rate!(Ω, C, Sp, h, st.dt, gr; passes=_frame_passes(st), buf=st.ws.Ωs)
             _sk_turn!(C, C, Qθ, κ1 - ν1, gr)
         else
-            _band_pass!(C, B, s, µ, Lx, Ly, Lz, cf, st, dr)
+            τ = j == 1 ? 0.0 : st.dt * (kc === nothing ? (j-1)*j/(ns*(ns+1)) : kc.c[j-1])
+            G = _frame_sources!(st.ws.cross, s.G, µ, Ω, τ)
+            _band_pass!(C, B, s, µ, Lx, Ly, Lz, cf, st, dr, G)
             rot && (j == 1 ? _frame_rate!(Ω, C, B, h, st.dt, gr; passes=_frame_passes(st), buf=st.ws.Ωs) : _frame_term!(C, B, Ω, h, gr; turn=_kwt_rot(st)))
         end
         if rot && j == 1 && st.extrap && ns > 1

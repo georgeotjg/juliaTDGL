@@ -3,7 +3,6 @@ runs/
 **/runs/
 *.mat
 # Reference data
-!data/**/*.mat
 *.vtk
 *.pid
 STOP.txt
@@ -31,5 +30,20 @@ __pycache__/
 
 # Local files
 out/
-gpu/TDGLGPU/Manifest.toml
 .tdgl-tui-run
+
+# Checkpoints and work directories created outside the examples
+*.jld2
+!/gtdgl/test/golden/k25_R4_prod.jld2
+!/gtdgl/test/golden/k2_R13_explicit.jld2
+!/gtdgl/test/golden/k2_R4_drag.jld2
+!/gtdgl/test/golden/k2_R4_heat.jld2
+!/gtdgl/test/golden/k2_R4_prod.jld2
+!/gtdgl/test/golden/ladder_k25.jld2
+!/gtdgl/test/golden/masks.jld2
+restart/
+.local/
+.env
+.env.*
+*.pem
+*.key

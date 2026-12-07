@@ -1,0 +1,99 @@
+<!-- file: numerics.html | nav: Numerics | title: The numerics | sections: lattice|The lattice;bands|The band update;field|The field update;step|The time step;stages|Stabilised stages;frame|The rotating frame;noise|Noise in a stiff band;repro|Reproducibility -->
+<h1>The numerics</h1>
+<p class="lead">Spatial operators, band integration, electromagnetic solve and conditions for reproducibility.</p>
+
+<h2 id="lattice">The lattice</h2>
+<p>A staggered Cartesian mesh carries Ψ<sub>μ</sub> on the nodes, the vector potential on the links and the field on the plaquettes.
+The links hold link variables \( U = e^{-i\mathbf A\cdot d\mathbf l} \), so lattice gauge invariance is exact. The condensation mask
+f sits on the nodes. The six faces of the sample have covariant Neumann conditions, written as ghost nodes
+\( \Psi_{\mathrm{face}} = U\,\Psi_{\mathrm{interior}} \). The band sweeps write independent outputs per node. Bitwise comparisons also require matched arithmetic in the field solve.</p>
+<p>The voltage is gauge-invariant by construction: the time derivative of the phase difference \( \arg(\Psi_i^* U \Psi_j) \)
+summed along measuring lines between two planes inside the contacts. Each 2π slip of a line is one vortex crossing.</p>
+
+<h2 id="bands">The band update</h2>
+<p>Without KWT a band takes an explicit step of its right-hand side R<sub>μ</sub>, a Jacobi sweep over the interior nodes,
+\( \Psi_\mu^{n+1} = \Psi_\mu^n + (dt/\Gamma_\mu)R_\mu \). With KWT the left-hand side is a symmetric positive operator on Ψ seen as a
+vector of ℝ², inverted per node without dividing by Ψ:</p>
+\[ \partial_t\Psi = R' - \frac{\tilde\gamma^2\,\Psi\,\mathrm{Re}(\Psi^* R')}{1+\tilde\gamma^2|\Psi|^2}, \qquad R' = \frac{\sqrt{1+\tilde\gamma^2|\Psi|^2}}{\Gamma}\,R . \]
+<p>With materials the coefficients are read per node, through one index per node into small tables; with one material the kernel is the
+one of before, at the same speed and with the same bits.</p>
+
+<h2 id="field">The field update</h2>
+<p>The curl-curl term is implicit, one solve per step; the supercurrent is explicit:</p>
+\[ \Big(I + \frac{dt}{\sigma_n}\kappa^2 K\Big)\mathbf A^{n+1} = \mathbf A^n + \frac{dt}{\sigma_n}\mathbf J_s^n - \frac{dt}{\sigma_n}\kappa^2\mathbf c , \]
+<p>with K the Yee curl-curl and c the boundary fields. In physical link components K is diagonalised by per-axis bases with singular values scaled by the inverse mesh spacing. For each wavevector
+\( (I+aK)^{-1} = P_L + P_T/(1+a|k|^2) \): an exact, direct solve by dense products along each axis. Only the transverse part is
+implicit; the longitudinal part (the conversion layers) moves with J<sub>s</sub>.</p>
+<p><strong>With an insulating buffer or a sample carved in vacuum</strong> the conductivity changes from link to link and the system is
+no longer separable. It is solved by conjugate gradients with the separable solve as preconditioner. The iterations are set by the
+smooth solenoidal fields of the vacuum: they sit in the middle of the preconditioned spectrum, nearly independent of the
+conductivity contrast. In the measured nanowire benchmark, the useful controls were the tolerance (10<sup>−8</sup> of the step's right-hand side) and a first
+guess extrapolated from the last two steps, with the preconditioner in single precision inside a flexible conjugate gradient. On the
+nanowire box that takes 14 iterations to 6.5 and the step from 10.1 to 4.5 ms; the state stays within 2 × 10<sup>−9</sup>, and a
+CPU ladder resumes to the bit with matched arithmetic.</p>
+
+<h2 id="step">The time step</h2>
+<p>The step is the smallest of the stability bounds, times 0.99 and <code>dt_scale</code> (0.5 by default). For band μ,</p>
+\[ dt_\mu = \frac{2\Gamma_\mu}{4g_\mu\sum_i dx_i^{-2} + h_\mu}\cdot\frac{1}{\sqrt{1+\tilde\gamma_\mu^2 P_\mu^2}}, \qquad h_\mu = 3\beta_\mu P_\mu^2 - \varepsilon_\mu , \]
+<p>with P<sub>μ</sub> the amplitude of the coupled homogeneous equilibrium. The explicit supercurrent adds
+\( 2\sigma_n/\sum_\mu g_\mu n_\mu \), with n<sub>μ</sub> = a<sub>μ</sub>/β<sub>μ</sub> for a band that condenses alone and
+P<sub>μ</sub>² for a passive one (a ≤ 0, condensed by the coupling); the heat model adds 0.15 dx²/D<sub>T</sub>. The summary of a run names the bound that set the
+step. KWT makes the phase mode √(1 + γ̃²P²) times faster: with γ̃ = 10 the explicit step would be ten times shorter.</p>
+
+<h2 id="stages">Stabilised stages</h2>
+<p>Instead of shortening the step, a band made stiff by KWT advances by first-order stabilised Runge–Kutta stages over the step of
+the same model without KWT:</p>
+\[ Y_0 = \Psi^n,\quad Y_1 = E(Y_0),\quad Y_j = \mu_j E(Y_{j-1}) + \nu_j Y_{j-2},\quad \Psi^{n+1} = Y_s , \]
+<p>with E an Euler step of dt/q. Two families are in the code:</p>
+<ul>
+<li><strong>Runge–Kutta–Chebyshev (the default).</strong> Damped RKC (Verwer, Hundsdorfer and Sommeijer):
+\( \omega_0 = 1 + \epsilon/s^2 \), \( \omega_1 = T_s(\omega_0)/T_s'(\omega_0) \), \( \mu_j = 2\omega_0 T_{j-1}/T_j \),
+\( \nu_j = -T_{j-2}/T_j \), q = ω<sub>0</sub>/ω<sub>1</sub>. Its stability polynomial is
+\( T_s(\omega_0+\omega_1 z)/T_s(\omega_0) \), so s stages bridge 0.762 s² explicit steps with the damping ε = 0.5. The textbook
+damping, 0.05, lets the splitting with the field and the other band grow a mode, and the notched KWT box diverged within 100 steps.</li>
+<li><strong>Runge–Kutta–Legendre</strong> (Meyer, Balsara and Aslam), <code>rkl = true</code>: μ<sub>j</sub> = (2j−1)/j,
+ν<sub>j</sub> = (1−j)/j, q = s(s+1)/2.</li>
+</ul>
+<p>A band takes RKC only where it saves a stage, so a run without KWT keeps the bits of RKL. On the notched KWT box of the examples
+RKC is 6 % faster per step at γ̃ = 10 and 10 % at γ̃ = 30, with the same brackets, the same delay of the first slip (0.05 %) and the
+same energy balance.</p>
+
+<h2 id="frame">The rotating frame</h2>
+<p>In the gauge Φ = 0 a stationary state with charge imbalance is not a fixed point of an explicit step. Where its phase turns at
+rate ω, the step of that rotation, |1 + iωh| &gt; 1, leaves a radial error ∝ ω²dt, and KWT multiplies it by √(1 + γ̃²|Ψ|²). With
+<code>rotframe</code> (on with KWT) each band is stepped in the gauge that turns with it,
+\( \Psi = e^{i\hat\omega\tau}\tilde\Psi \). The band equation gains −iω̂Ψ̃, the links gain the difference of the rates, and the state is
+turned back exactly at the end of the step. A stationary state is then a fixed point of every stage for any dt: the KWT state is the
+same to six digits at dt, dt/2, dt/4 and with explicit substeps, for γ̃ = 0, 10 and 30. Any bounded ω̂ is an exact change of gauge.</p>
+
+<h2 id="noise">Noise in a stiff band</h2>
+<p>With KWT the phase modes of the lattice are s ≈ 8–23 times faster, and thermal noise excites them at the scale of the mesh. A kick
+added after the stages over-heats them, by a factor 2|z|/(1 − R²) for a mode with z = λdt and stability function R. Even when the run
+stayed finite, the equilibrium came out wrong. So with noise a KWT band steps in log-polar form: its increments, the frame term and
+the combination of its stages act on the phase as rotations, and the frame rate is smoothed. Its phase kick enters the first RKC stage
+(SK-ROCK: Abdulle, Almuslimani and Vilmart, 2018), and its amplitude kick is polar, with the drift \( \tilde T/(2\Gamma dV\rho s^3) \).
+The equilibrium ⟨|Ψ|²⟩ with KWT then matches the one without KWT, which it must, because the Gibbs measure does not depend on the
+mobility:</p>
+<ul>
+<li>within 1.2 % at T̃ = 10<sup>−3</sup>;</li>
+<li>at T̃ = 10<sup>−2</sup>, the stiff π band comes out 5–10 % high at the production step. That is the integrator on its stiffest
+modes, and it goes away when the step resolves them.</li>
+</ul>
+<p>RKL stages with noise and KWT are refused, because their equilibrium is biased.</p>
+
+<h2 id="repro">Reproducibility</h2>
+<ul>
+<li><strong>To the bit.</strong> With the new terms off, release 2.0 reproduces release 1.2 state by state, to the bit with the Haswell
+kernels of OpenBLAS (any x86 machine with AVX2), and to 10<sup>−10</sup> on other kernels. Verdicts and counts are exact either way.</li>
+<li><strong>Stop and resume.</strong> A checkpoint per closed point carries the state and the whole ladder: the solver's last solutions,
+the noise stream, the temperature, the open-boundary ramp. CPU continuation is bitwise with matched arithmetic;
+GPU continuation is checked within tolerance because loading reconstructs links on the host. Older replay-ring entries
+have a separate PCG/RNG-history limitation.</li>
+<li><strong>The scheme defaults travel with the run.</strong> A run folder keeps the defaults it started with
+(<code>scheme_defaults.toml</code>), so resuming, refining or filming an old run never switches its integrator in the middle of a
+ladder. A key given in the run file always wins.</li>
+<li><strong>Threads give the same bits</strong>, but no speed on a laptop: the step is limited by memory bandwidth, so a campaign runs one
+single-threaded process per physical core.</li>
+</ul>
+
+<p>Regional heating uses the harmonic conductance of an electrical link and distributes generated power according to its two half-resistances. Thermal diffusion reads the previous temperature on both sides. Endpoint heat on a stiff multistage trajectory requires its own time-refinement check. <a href="physics.html#heat">Interface example</a> · <a href="validation.html">Tests and scope</a></p>

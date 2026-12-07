@@ -1,0 +1,156 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}\usepackage{lmodern,amsmath,amssymb,geometry}\geometry{a4paper,margin=26mm}
+\usepackage[hidelinks]{hyperref}
+\usepackage{booktabs,graphicx}
+\pdftrailerid{}
+\setlength{\emergencystretch}{2em}
+\begin{document}\pagestyle{plain}
+{\small juliaTDGL \quad / \quad Edition 2.2.0}\par\bigskip
+{\huge Model, currents and heat}\par\smallskip
+{\large A field guide to the generalized solver}\par\bigskip
+\section*{What evolves}
+Each band has a complex order parameter $\psi_\mu$. A link stores the line integral $a$ of the vector potential, and $U=\exp(-ia)$ transports the neighbouring amplitude into the current node's gauge. The oriented sum of link phases around a plaquette, divided by its area, gives its signed magnetic field. Lengths and times use the reference coherence length and GL relaxation time of the run. Conversion to SI requires a material-specific calibration.
+\section*{Two normal fluids in contact}
+For fixed positive shares $s_1+s_2=1$, choose $\mu_1=-s_2\delta$ and $\mu_2=s_1\delta$. The weighted potential gradient sums to zero. In a conducting region the normal power is therefore the sum of common-field and relative-potential contributions. The relative potential solves an elliptic equation with exchange coefficient $\lambda=G/(s_1s_2)$. Its local exchange power density is $G\delta^2$. Grounded contacts can absorb power. A region with suppressed condensation can still conduct normal current.
+\section*{Where a link heats}
+Two equal half-links with scalar conductivities $\sigma_i$ and $\sigma_j$ in perfect contact carry the same normal current. With $h$ the link length and $E$ the link-averaged electric field, the two-fluid power assigned to the half at node $i$ per full-cell volume is
+\[
+\sigma_\ell=\frac{2}{1/\sigma_i+1/\sigma_j},\qquad
+p_{i\ell}=\frac{\sigma_\ell^2}{2\sigma_i}
+\left[E^2+s_1s_2\left(\frac{\delta_j-\delta_i}{h}\right)^2\right].
+\]
+Summing the two halves gives the link's full power. The temperature calculation additionally applies the selected deposition region, thermal diffusion, bath relaxation and bounds. Its local temperature depends on heat transport as well as generation.
+\section*{What can be measured}
+A rectangular aperture integrates signed flux on the simulated plaquettes, including fractional overlaps. A pickup loop outside the simulated domain also requires magnetic propagation to its height, finite loop geometry and an instrument response. Exchange in this model assumes quasistatic normal potentials. Resolving a microscopic charge-imbalance lifetime requires further physical input.
+
+\newpage\section*{Condensates, gauge and material scales}
+Let $D_a=\partial_a-iA_a$. At uniform bath temperature, the bulk energy density for diagonal band stiffnesses and symmetric Josephson couplings is
+\[
+ \sum_\mu\left(\sum_a g_{\mu a}|D_a\psi_\mu|^2
+ -f(a_\mu-T)|\psi_\mu|^2+\tfrac12\beta_\mu|\psi_\mu|^4\right)
+ -2\sum_{\mu<\nu}\gamma_{\mu\nu}\operatorname{Re}(\psi_\mu^*\psi_\nu)
+ +\kappa^2|\mathbf B|^2 .
+\]
+Positive $\gamma_{12}$ favours equal phases and negative $\gamma_{12}$ favours opposite phases. With several competing pairs the preferred pairwise phase differences may be incompatible. For a uniform real symmetric drag, the mixed gradient adds $2\nu_{\mu\nu}\operatorname{Re}[(D\psi_\mu)^*D\psi_\nu]$ per pair. Both its central contribution in the covariant Laplacian and its mixed current enter the discrete dynamics. Use the model's admissible stiffness range when comparing drag strengths.
+\paragraph{Relaxation.} Write $R_\mu$ for the band force, including Josephson coupling. With $u=\sqrt{1+\widetilde\gamma^2|\psi|^2}$, the local KWT metric acting on the intrinsic complex velocity $v$ gives
+\[
+ R=\frac{\Gamma}{u}\{v+\widetilde\gamma^2\psi\operatorname{Re}(\psi^*v)\},\qquad
+ p_{\rm int}=\frac{\Gamma}{u}(|v|^2+\widetilde\gamma^2[\operatorname{Re}(\psi^*v)]^2).
+\]
+The radial coefficient is $\Gamma u$ and the tangential coefficient is $\Gamma/u$. For a known power or response time, record the local amplitude as well as $\Gamma$. At a condensate zero the complex formula stays regular. The additional QP turn is evaluated separately in the time integrator.
+\paragraph{Scaling.} With $\xi_1$ and $D_1$ supplied for the chosen regime, $t_{\rm GL}=\xi_1^2/D_1$. A full-cell flux in solver units corresponds to $\Phi_0/(2\pi)$ per unit of field times area. Quantitative comparison requires effective masses, equilibrium amplitudes, temperature, contact placement and a calibration of field and current. Check the parameter comments in each material file. For example, \texttt{mgb2\_model\_II.toml} specifies a comparison model; its name alone supplies no physical sample dimensions. For the dirty two-band origin of GL coefficients see \href{https://doi.org/10.1103/PhysRevB.67.184515}{Gurevich, Phys. Rev. B 67, 184515}.
+\paragraph{A discrete test.} Change $\psi_i$ by $e^{i\chi_i}$ and $U_{ij}$ by $e^{i\chi_i}U_{ij}e^{-i\chi_j}$. A bond product $\psi_i^* U_{ij}\psi_j$ is invariant. A time-dependent gauge transformation would also require the corresponding scalar potential. A checkpoint interchange must transform both bands and links consistently.
+
+\newpage\section*{Conversion, interfaces and magnetic boundaries}
+Define $C_\mu$ as the imaginary part of $\psi_\mu^*R_\mu$. With uniform positive shares, the implemented two-fluid potential difference obeys
+\[
+ -\nabla\!\cdot(\sigma_n\nabla\delta)+\lambda\delta=C_1/s_1-C_2/s_2,
+ \qquad \lambda=G/(s_1s_2).
+\]
+In homogeneous material its screening length is $\sqrt{\sigma_n/\lambda}$ for positive $\lambda$. The positive elliptic operator determines a potential for each state. A model with a term proportional to $\dot\delta$ would introduce a separate relaxation time and initial condition. For multiple normal fluids and constant shares the conductance matrix defines a graph Laplacian. Rates must satisfy detailed balance with the specified band susceptibilities. The common-potential direction is removed by the gauge convention.
+\paragraph{Integrated power.} Multiply the two-fluid equation by $s_1s_2\delta$ and sum with the nodal dual-volume weights. For grounded potentials at the contacts and zero normal derivative elsewhere, the bulk quadratic form contains $s_1s_2\sigma_\ell(\Delta\delta/h)^2$ per conducting link and $G_i\delta_i^2$ per volume. A mirror face has half-weight in its normal coordinate. Both half-links of a bond ending at a grounded contact contribute to that bond's power. The part lying outside the thermally updated nodes belongs in a separate budget. An externally imposed nonzero potential would add boundary work to this identity.
+\paragraph{Worked interface.} Take $\sigma_i=1$, $\sigma_j=2.5$, $J_\ell=1$ and a purely normal electric field across a perfect interface. Then $\sigma_\ell=10/7$, $E_\ell=0.7$, and $J_\ell E_\ell=0.7$. The two half-cells generate $0.5$ and $0.2$. Assigning each half its own conductivity times the square of the common average field gives $0.245$ and $0.6125$. This reverses the spatial contrast. Diffusion and the bath subsequently redistribute the heat. An interfacial resistance with its own voltage drop calls for an additional constitutive law.
+\paragraph{Boundary choice.} In the slab convention a positive drive sets $B_y=-H_J$ below and $+H_J$ above. Equal $B_z$ on the lateral faces makes the net Ampère current point along $-\hat x$. Thus a positive-flux vortex feels a transport force along $+\hat y$. Label the leads and the direction of the integration path when comparing signed efficiencies. The bar closure uses a finite cross-section for the applied transport self-field. The open closure adds the screening-current field through a discrete magnetostatic Green function and periodically updates its target. Conductive exterior padding can carry normal current as the field changes. A finite value of \texttt{sigma\_vac} specifies an exterior model. It does not supply free-space Maxwell dynamics. Compare contacts and exterior size at the same applied protocol and boundary-update interval.
+
+\newpage\section*{From a simulated trajectory to a measurement}
+For a bond $i\to j$ let $\alpha_{ij}=\arg(\psi_i^*U_{ij}\psi_j)$. Around an oriented plaquette the sum of the principal values plus the plaquette flux, divided by $2\pi$, estimates the winding. Inspect the amplitude and plaquette resolution near a core: the phase becomes undefined where $|\psi|=0$. Band-resolved winding, a Josephson voltage over a pair of planes and signed magnetic flux are different observations. A crossing in one band can precede a detectable voltage or produce a signal outside the chosen aperture.
+\paragraph{A finite aperture.} In \texttt{rectangular\_flux(hz, gr, k; x, y)} the origin in the plane is the lower material face and $z=(k-\texttt{gr.z1})\,\Delta z$. For each overlapping plaquette, multiply its field by the rectangle--cell overlap area. The result changes sign with field reversal. A difference of two equal-area readings removes a perfectly uniform offset. It can also remove physical signal when opposite parts of the pattern have equal projected weights. Check the whole field map before inferring that a compensated reading implies local cancellation.
+\paragraph{Thresholds and delays.} A current ladder carries each polarity's prepared state to its next rung. The voltage is inferred over a finite time window. A late phase slip can change a silent classification into a dissipative one on continuation. Report the two bracket ends, dwell time and the band criterion. To test spatial selection, record the first vorticity site independently of the current at which steady transport is detected. A single current step and a slow ramp can select different trajectories.
+\paragraph{An experimental comparison.} For a loop at height $z$ above a source, field propagation, pickup area, orientation and electronic bandwidth must be specified. A zero-mean bipolar pattern can yield a small signal for a large loop and a substantial signal for a displaced loop. A time-varying linked flux induces an emf proportional to its time derivative. Two detectors with different bandwidths can therefore rank the same protocols differently. In a thermal interpretation also record the boundary conductance to the bath, the integration volume and any numerical temperature clipping.
+\paragraph{Reference and scope.} The release 2.0 manual in the preceding public revision records earlier benchmarks, material assumptions and transport protocols with their release context. Use the operating guide of this edition for current launch commands. Finite-capacity QP dynamics, active adaptive stepping and a calibrated external pickup response remain research models.
+
+\newpage\section*{Which length scale does a contact measure?}
+Write $P_\mu$ for the homogeneous equilibrium amplitudes at the bath temperature. In the real, phase-locked two-band state their signs may carry a relative phase of $\pi$. They obey
+\[
+0=(\varepsilon_\mu-\beta_\mu P_\mu^2)P_\mu+
+\sum_{\nu\ne\mu}\gamma_{\mu\nu}P_\nu,\qquad \varepsilon_\mu=a_\mu-T.
+\]
+A band with $\varepsilon_\mu<0$ can thus carry supercurrent induced by the other band. Replacing its equilibrium density by $\varepsilon_\mu/\beta_\mu$ would even give the wrong sign. The local amplitude curvatures of the coupled potential are the eigenvalues of a matrix: its diagonal in the force normalization is $3\beta_\mu P_\mu^2-\varepsilon_\mu$ and its off-diagonal entries are $-\gamma_{\mu\nu}$. With stiffness matrix $K$, static recovery lengths obey $Hu=\ell^{-2}Ku$. Temporal amplitude decay instead involves the relaxation metric. The same measured width need not imply the same recovery time.
+
+\paragraph{Conversion near a normal lead.} In a uniform phase-locked region with a single normal potential, linearization of the current balance gives the longitudinal conversion scale
+\[
+ \lambda_c^2=\frac{\sigma_n}{\sum_\mu (\Gamma_\mu/u_\mu)P_\mu^2},\quad
+ u_\mu=\sqrt{1+\widetilde\gamma_\mu^2 P_\mu^2}.
+\]
+Changing the KWT parameter can move the voltage-generating region relative to the observation planes. Report $L/\lambda_c$ and vary the distance from each contact. The length of the relative normal-potential mode on page 3 depends instead on exchange. A single fitted decay length from a total voltage trace cannot distinguish the two mechanisms.
+
+\paragraph{A relative-phase length.} At fixed amplitudes let $w_\mu=g_\mu P_\mu^2$ for scalar stiffness and zero drag. Minimizing the phase-gradient energy over the common phase at zero total supercurrent gives $w_1w_2/(w_1+w_2)$ multiplying $|\nabla(\phi_1-\phi_2)|^2$. The Josephson energy near its stable minimum adds $|\gamma_{12}P_1P_2|(\phi_1-\phi_2-\phi_{\rm eq})^2$. Their ratio is the square of the phase-locking length. At vanishing band amplitude the frozen-amplitude reduction fails. A simulation that resolves a vortex should retain both complex fields there.
+
+\newpage\section*{Interpreting a transport measurement}
+\paragraph{Current continuity.} With scalar normal conductivity the common-field equation is $\sigma_n\dot{\mathbf A}=\mathbf J_s-\kappa^2\nabla\times\mathbf B$ in temporal gauge. Hence $\mathbf J_{\rm tot}=\mathbf J_s-\sigma_n\dot{\mathbf A}$ has zero divergence in the source-free interior. The lattice counterpart uses the signed fluxes of the same links that enter the field update. At an interface, differentiating a nodal interpolation of current generally gives a different residual. Compare the divergence on the correct control volume and account separately for lead injection. An imposed transport current reaches the sample through the boundary conditions; its partition among bands and normal channels can vary along the sample.
+
+\paragraph{A ladder with finite observation time.} Record the last silent current and the first classified as dissipating in each polarity, with its dwell time and voltage planes. The interval between them is the supported onset bracket at that protocol. A normal collapse can have almost zero voltage according to a phase-only probe because the phase is poorly defined where the density has vanished. Check the amplitude criterion, thermal cut and any unresolved rungs before comparing polarities. The band selected for the crossing test is part of the definition of silence.
+If positive and negative onset magnitudes are separately bracketed, the rectification ratio
+$\eta=(I_+-I_-)/(I_++I_-)$ increases in $I_+$ and decreases in $I_-$ for positive currents. Its lower bound therefore pairs the lower positive onset with the upper negative magnitude. Its upper bound uses the opposite endpoints. A ratio compatible with zero is an informative outcome.
+
+\paragraph{Delays and trajectories.} A simple overdamped saddle-node normal form $\dot x=a(J-J_c)+b x^2$ with $a,b>0$ gives a bottleneck time asymptotic to $\pi/\sqrt{ab(J-J_c)}$ when the integration spans both sides. This form can motivate a delay fit once the observed events and starting states are comparable. It does not identify every abrupt transition as a saddle node. Separate the waiting time until first vorticity from the time the vortex spends crossing the monitored region. Compare the field map at a common physical time as well as at a common event.
+
+\paragraph{Repeatability.} A change of polarity with the same mask is distinct from a reflection of the entire device and its applied fields. Include contacts, magnetic-field orientation and saved history in a proposed symmetry test. A homogeneous control on the same mesh can isolate material stratification. Comparing two shapes with different discrete surfaces also changes possible entry sites.
+
+
+\newpage\section*{From an internal flux to a pickup measurement}
+Suppose that the normal field at the sample surface contains one lateral mode
+$B_z(x,0)=B_0\cos(kx)$, uniform along $y$. In the upper half-space, assume uniform
+permeability, no currents and a field that decays away from the surface. A magnetic
+scalar potential then obeys Laplace's equation, so the mode at height $z$ acquires
+the factor $e^{-|k|z}$. The surface amplitude $B_0$ is an input to this calculation.
+Determining it from a volume current requires the depth profile, the sample geometry
+and the electromagnetic boundary condition.
+
+An ideal, parallel, rectangular loop of width $L$ along $x$, width $W$ along $y$
+and centre $x_c$ integrates that field to give
+\[
+ \Phi = LW B_0 e^{-|k|z}\cos(kx_c)\,
+             \frac{\sin(kL/2)}{kL/2}.
+\]
+For a uniform field the expression tends to the field times the loop area.
+For $kL=\pi$, $|k|z=\log 2$ and a centre on the crest, the ratio
+$\Phi/(LW B_0)$ is $1/\pi$. Moving the loop centre a quarter wavelength to a node
+makes its signed integral vanish even though the field on each side is finite.
+Record the readout plane, orientation and aperture when comparing sensors.
+The solver's \texttt{rectangular\_flux} integrates the actual field on a plane in
+its domain. For a real pickup, shielding and the winding geometry change the
+spatial weighting. Kirtley et al. calculate this response for specified sensors
+in \href{https://doi.org/10.1088/0953-2048/29/12/124001}{Supercond. Sci. Technol. 29, 124001 (2016)}.
+
+\paragraph{Connecting material evidence to effective parameters.}
+Point-contact spectra in MgB$_2$ provide independent evidence for two gap scales.
+A transport trajectory also depends on relaxation rates, the current injection
+and coupling to the environment. Fitting the two equilibrium gaps alone leaves
+these kinetic parameters undetermined. See Szab\'o et al.,
+\href{https://doi.org/10.1103/PhysRevLett.87.137005}{Phys. Rev. Lett. 87, 137005 (2001)}.
+Kramer and Watts-Tobin derived generalized TDGL for dirty superconductors near
+$T_c$ and examined phase slips in thin filaments. Applying the local KWT term in
+several bands additionally requires material-specific kinetic coefficients.
+See \href{https://doi.org/10.1103/PhysRevLett.40.1041}{Phys. Rev. Lett. 40, 1041 (1978)}.
+
+
+\newpage\section*{Choosing a material and a transport direction}
+For a homogeneous band away from contacts, linearizing the ordinary TDGL gradient term about a uniform state gives a diffusion coefficient proportional to $D_{\mu i}=g_{\mu i}/\Gamma_\mu$. Two fits with the same static stiffness can predict different arrival times for a phase disturbance. Specify the field direction, the direction of injected current and the mass axes when comparing materials. The optional three masses per band align with the Cartesian axes. The material summary uses the mass along $x$ for its scalar transport indicators. A general rotated tensor with off-diagonal entries would require additional constitutive terms.
+
+\paragraph{Normal conductivity.} A measured normal conductivity can be supplied in solver units. An alternative dirty-limit parameterization in \texttt{sigma\_dirty} uses
+\[
+ \sigma_{\rm dirty}=\frac{1}{5.79}\sum_\mu \frac{g_{\mu x}\Gamma_\mu}{\beta_\mu}.
+\]
+The normalization follows the one-band dirty-limit convention. With a common physical normalization the terms scale with the corresponding normal diffusion weights. For a calibration record the measured conductivity, the temperature and the choice of reference band. The supplied MgB$_2$ parameter files distinguish estimates from deliberately simplified comparison models. Applying the dirty relation to a clean sample requires independent physical justification.
+
+\paragraph{Reading a regime summary.} In the two-band model, \texttt{regime(md; L)} reports $D_{2x}/D_{1x}$, $\ell_J/L$, $\sigma_n/\sigma_{\rm dirty}$ and $L/\lambda_c$, among other quantities. For two positive uncoupled condensation coefficients the routine estimates amplitudes with $p_\mu=\sqrt{(a_\mu-T)/\beta_\mu}$; it uses the coupled equilibrium when a band is passive. These are reference scales. At strong coupling or close to a vortex, compare with the measured amplitudes of the trajectory. For injection along $x$ the contact estimate reads
+\[
+ \lambda_c^2 = \frac{\sigma_n}{\sum_\mu \Gamma_\mu p_\mu^2 /
+                   \sqrt{1+\widetilde\gamma_\mu^2 p_\mu^2}}.
+\]
+If the device is only a few conversion lengths long, the contact layers can overlap. Measure normal and condensate currents at several sections before attributing a voltage change to bulk vortex motion. Compare with a longer sample at fixed cross section and field. A charge-conversion length and a Josephson locking length probe different responses.
+
+\newpage\section*{Interfaces, masks and band-resolved data}
+Take a bilayer whose order parameter and supercurrent must cross a common interface. A spatial variation of the local quadratic potential changes the preferred amplitude. A change of the normal conductivity redistributes the electric field at fixed normal current. A reduction of the interface transparency changes the superconducting bond itself. Specify which of these experiments the input describes. The solver assigns named materials to nodes and uses symmetric link weights for the band gradients. For equal half-cell lengths the effective scalar stiffness of two positive adjacent stiffnesses is their harmonic mean, multiplied by the interface transparency and mask. Assigning a smaller transparency can change both the screening profile and the inferred critical current.
+
+\begin{center}
+\includegraphics[width=.73\linewidth,height=.28\textheight,keepaspectratio]{../img/run_psi_bilayer.png}
+\end{center}
+\noindent Archived generalized bilayer example, density slices per band. A cut containing the layer normal resolves penetration across the interface. Compare equivalent cuts and equal physical distances from the contact on different meshes. The image records the preceding public edition.
+
+\paragraph{Model choices.} A region with zero condensation factor can carry normal current; a region with absent bands has additional band constraints. A carved insulating region also changes the electromagnetic conductivity and link network. A normal interlayer, a vacuum gap and a tunnel-suppressed bond require separate inputs. The named-material route supports different normal conductivities with compatible normal shares for the two-fluid QP operator. The current implementation rejects drag in combination with regional materials. A finite dynamical QP capacity, general tensor normal conductivity and a heat capacity specified independently per material remain outside this edition.
+
+\paragraph{Reading a vortex map.} On an oriented $xy$ plaquette sum the principal gauge-invariant phase increments and add the enclosed link flux. In the sign convention with $U=e^{-ia}$ the result is $2\pi n$. Check the density at all four material corners before interpreting $n$ in a weak band. A map on one plane records crossings through that plane. Compare successive interior $z$ planes to locate tilt, and follow physical times to distinguish entry, propagation and exit. The signed flux through a pickup aperture can change continuously while the plaquette winding remains fixed.
+
+\end{document}

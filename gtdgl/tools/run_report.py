@@ -67,11 +67,25 @@ def finite_eta(e):
     return e is not None and len(e) == 3 and all(x is not None and math.isfinite(x) for x in e)
 
 
-def summary_of(dir: Path):
-    """The brackets and η of a run: from summary.json if there is one, else from its rungs."""
-    sj = dir / "output" / "summary.json"
-    if sj.is_file():
-        r = json.loads(sj.read_text()).get("result", {})
+def read_summary(dir: Path):
+    try:
+        data = json.loads((dir / "output" / "summary.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "the rungs (no summary.json)"
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None, "the rungs (unreadable or incomplete summary.json)"
+    if not isinstance(data, dict):
+        return None, "the rungs (incomplete summary.json)"
+    if not isinstance(data.get("result"), dict):
+        return data, "the rungs (incomplete summary.json)"
+    return data, "output/summary.json"
+
+
+def summary_of(dir: Path, loaded=None):
+    """Use the finished summary when available, otherwise reconstruct the brackets from the saved rungs."""
+    data, source = read_summary(dir) if loaded is None else loaded
+    if data is not None and isinstance(data.get("result"), dict):
+        r = data["result"]
         bp, bn = r.get("bracket_pos"), r.get("bracket_neg")
         return dict(source="output/summary.json", bp=tuple(bp) if bp else None, bn=tuple(bn) if bn else None,
                     eta=tuple(r["eta_percent"]) if r.get("eta_percent") else None,
@@ -84,18 +98,26 @@ def summary_of(dir: Path):
         lo, hi = bounds or (None, math.inf)
         undecided.extend(float(row["J"]) for row in rows if row.get("onset_class") == "U"
                          and (lo or 0) < abs(float(row["J"])) < hi)
-    return dict(source="the rungs (no summary.json)", bp=bp, bn=bn, eta=eta(bp, bn),
+    return dict(source=source, bp=bp, bn=bn, eta=eta(bp, bn),
                 dbp=None, dbn=None, deta=None, undecided=undecided)
 
 
-def options(dir: Path):
+def options(dir: Path, loaded=None):
     p = dir / "run.toml"
     if tomllib is None or not p.is_file():
         return None
     c = tomllib.loads(p.read_text())
     m, me, sc, g, r = (c.get(k, {}) for k in ("material", "mesh", "scheme", "geometry", "run"))
     bands = m.get("band", [])
-    lines = [f"- material: {m.get('file', 'inline')}, κ = {m.get('kappa')}, " + (f"{len(bands)} band(s)" if bands else "the bands of the file")
+    kappa = m.get("kappa")
+    if kappa is None:
+        data, _ = read_summary(dir) if loaded is None else loaded
+        material = (data or {}).get("material")
+        if isinstance(material, dict):
+            kappa = material.get("kappa")
+    if kappa is None:
+        kappa = "from material file" if "file" in m else "unrecorded"
+    lines = [f"- material: {m.get('file', 'inline')}, κ = {kappa}, " + (f"{len(bands)} band(s)" if bands else "the bands of the file")
              + (", ".join([""] + [f"{b.get('name', '?')}: KWT γ̃ = {b.get('gamma_kwt', 0)}" for b in bands]) if bands else ""),
              f"- mesh: {me.get('nx')} × {me.get('ny')} × {me.get('nz')} cells, dx = {me.get('dx')}, buffer {me.get('buf', 1)}",
              f"- geometry: {g.get('GEOM_MODE', '?')}" + (f" ({g['geom_file']})" if g.get("geom_file") else ""),
@@ -126,9 +148,10 @@ def options(dir: Path):
 
 def report(dir: Path) -> str:
     out = [f"# {dir.resolve().name}", ""]
-    o = options(dir)
+    loaded = read_summary(dir)
+    o = options(dir, loaded)
     out += ["## What was run", ""] + (o if o else ["(no run.toml in the folder, or Python < 3.11)"]) + [""]
-    s = summary_of(dir)
+    s = summary_of(dir, loaded)
     out += ["## Onsets and efficiency", "", f"From {s['source']}; J in J0, η in %.", "",
             "| | bracket | by the delay |", "|---|---|---|",
             f"| J+ | {fmt_b(s['bp'])} | {fmt_b(tuple(s['dbp'])) if s['dbp'] else '—'} |",
@@ -160,7 +183,7 @@ def report(dir: Path) -> str:
             out.append(line)
         out.append("")
     out.append("Verdicts: F silent (fixed point), V flowing, N a band went normal, D flowing found by the delay confirmation; "
-               "an empty verdict is a rung the ladder did not run (it stopped after the flowing ones).")
+               "T stopped at the thermal cutoff, * reached mMax without closure; an empty verdict is a rung the ladder did not run (it stopped after the flowing ones).")
     rd = dir / "figures" / "README.txt"
     if rd.is_file():
         out += ["", "## Figures", ""]

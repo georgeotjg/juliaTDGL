@@ -234,3 +234,21 @@ end
         end
     end
 end
+
+@testset "Run file validates mesh and current schedule" begin
+    mktempdir() do dir
+        path = joinpath(dir,"run.toml")
+        mesh = "[material]\nfile='mgb2_model_II.toml'\n[mesh]\nnx=6\nny=5\nnz=4\ndx=0.5\n"
+        run = "[run]\nJ=[0.0]\n"
+        write(path, mesh)
+        @test_throws ArgumentError load_config(path)
+        write(path, mesh * "[run]\n")
+        @test_throws ArgumentError load_config(path)
+        for key in ("dy", "dz")
+            write(path, mesh * key * "=0.25\n" * run)
+            @test getproperty(load_config(path).grid, Symbol(key)) == 0.25
+        end
+        write(path, mesh * "dy=0.5\ndz=0.5\n" * run)
+        @test load_config(path).grid.dz == .5
+    end
+end

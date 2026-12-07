@@ -5,120 +5,24 @@
 #  previous one (with them the band substeps of the first step after a resume rotate the links
 #  as if the run had not stopped: resuming = continuing, to the bit) and the field.  Format:
 #  JLD2, compressed, with the code version.  For N = 2 the names are those of release 1.2
-#  (G1, G2, thetax, ..., thetax_prev, hx, ...), so 1.2 checkpoints load directly, and so do the
-#  Octave text `.mat` of the releases up to 1.1 (read only).
+#  (G1, G2, thetax, ..., thetax_prev, hx, ...), so 1.2 JLD2 checkpoints load directly.
 # ============================================================================
 
-"""
-    read_octave_text(ruta) -> Dict{String,Any}
-
-Reads the text format of Octave's `save`.  Supports scalar, matrix,
-complex scalar, complex matrix, bool and string; with `# rows/# columns`
-(2-D) or `# ndims` (N-D).  Data are in column order (Fortran), as in Julia,
-so `reshape` is enough.
-"""
-function read_octave_text(ruta::AbstractString)
-    lineas = readlines(ruta)
-    out = Dict{String,Any}()
-    i = 1
-    n = length(lineas)
-    while i <= n
-        l = lineas[i]
-        if !startswith(l, "# name: ")
-            i += 1
-            continue
-        end
-        nombre = strip(l[9:end])
-        i += 1
-        i <= n || error("octmat: '$nombre' without '# type:'")
-        startswith(lineas[i], "# type: ") || error("octmat: '$nombre' without '# type:'")
-        tipo = strip(lineas[i][9:end]); i += 1
-
-        if tipo == "scalar"
-            out[nombre] = parse(Float64, strip(lineas[i])); i += 1
-        elseif tipo == "bool"
-            out[nombre] = parse(Float64, strip(lineas[i])) != 0; i += 1
-        elseif tipo == "complex scalar"
-            out[nombre] = _parse_complejo(strip(lineas[i])); i += 1
-        elseif tipo == "string"
-            # '# elements: k' and then k pairs (# length / text)
-            i += 1                                  # skip '# elements:'
-            len = parse(Int, strip(split(lineas[i], ':')[2])); i += 1
-            out[nombre] = lineas[i][1:min(len, length(lineas[i]))]; i += 1
-        elseif tipo == "matrix" || tipo == "complex matrix" ||
-               tipo == "bool matrix"
-            dims, i = _leer_dims(lineas, i, nombre)
-            ntot = prod(dims)
-            escomplejo = startswith(tipo, "complex")
-            datos = escomplejo ? Vector{ComplexF64}(undef, ntot) :
-                                 Vector{Float64}(undef, ntot)
-            k = 0
-            while k < ntot
-                s = strip(lineas[i]); i += 1
-                isempty(s) && continue
-                k += 1
-                datos[k] = escomplejo ? _parse_complejo(s) : parse(Float64, s)
-            end
-            out[nombre] = ntot == 0 ? reshape(datos, dims...) :
-                                      reshape(datos, dims...)
-        else
-            error("octmat: unsupported type '$tipo' in '$nombre'. " *
-                  "Save it again with save('-v7',...) and use MAT.jl.")
-        end
-    end
-    return out
+function _check_jld2_path(path::AbstractString)
+    endswith(lowercase(path), ".jld2") || throw(ArgumentError("expected a .jld2 checkpoint: $path"))
 end
 
-function _leer_dims(lineas, i, nombre)
-    if startswith(lineas[i], "# ndims:")
-        i += 1
-        dims = parse.(Int, split(strip(lineas[i])))
-        return (dims, i + 1)
-    elseif startswith(lineas[i], "# rows:")
-        r = parse(Int, strip(split(lineas[i], ':')[2])); i += 1
-        startswith(lineas[i], "# columns:") ||
-            error("octmat: '$nombre' has '# rows:' but no '# columns:'")
-        c = parse(Int, strip(split(lineas[i], ':')[2])); i += 1
-        return ([r, c], i)
-    end
-    error("octmat: '$nombre' without dimensions")
-end
-
-@inline function _parse_complejo(s::AbstractString)
-    t = strip(s)
-    (startswith(t, '(') && endswith(t, ')')) ||
-        error("octmat: '$t' is not an Octave complex number")
-    j = findfirst(==(','), t)
-    ComplexF64(parse(Float64, t[2:j-1]), parse(Float64, t[j+1:end-1]))
-end
-
-"""
-    read_state(path) -> Dict{String,Any}
-
-Opens a checkpoint: JLD2 (`.jld2`) or Octave text (`.mat` of releases up to 1.1).  Binary
-MATLAB files are read by release 1.2 (`using MAT`).
-"""
+"""Read a JLD2 checkpoint into a dictionary keyed by field name."""
 function read_state(path::AbstractString)
+    _check_jld2_path(path)
     isfile(path) || error("does not exist: $path")
-    endswith(lowercase(path), ".jld2") && return read_jld2(path)
-    open(io -> String(read(io, 6)) == "MATLAB", path) &&
-        error("$path is a binary MATLAB file: read it with release 1.2 (`using MAT`) and save it as JLD2")
-    read_octave_text(path)
+    read_jld2(path)
 end
 
 read_jld2(path::AbstractString) = JLD2.jldopen(f -> Dict{String,Any}(k => f[k] for k in keys(f)), path, "r")
 
-"""
-    checkpoint_path(dir, label) -> String
-
-The checkpoint `state_<label>` in `dir`: the `.jld2` or the `.mat` that exists (the newer one if
-both do); if neither, the `.jld2` name.
-"""
-function checkpoint_path(dir::AbstractString, label::AbstractString)
-    j = joinpath(dir, "state_$label.jld2"); m = joinpath(dir, "state_$label.mat")
-    isfile(j) && isfile(m) && return mtime(j) >= mtime(m) ? j : m
-    isfile(m) ? m : j
-end
+"""Return the standard JLD2 checkpoint path for one ladder polarity."""
+checkpoint_path(dir::AbstractString, label::AbstractString) = joinpath(dir, "state_$label.jld2")
 
 const CODE_VERSION = "TDGL " * string(something(pkgversion(@__MODULE__), "dev"))
 
@@ -129,6 +33,7 @@ Writes the state (atomically: a temporary file, then a rename).  `extra` are sto
 (current point, ladder so far, parameters).
 """
 function save_state(path::AbstractString, s::State{N}; extra...) where N
+    _check_jld2_path(path)
     mkpath(dirname(abspath(path)))
     tmp = path * ".tmp"
     JLD2.jldopen(tmp, "w"; compress=true) do f
@@ -174,11 +79,14 @@ end
     load_state(path, gr) -> (State, Dict)
 
 A state from a 2.0 or 1.2 checkpoint (the second value is everything the file holds).  Without
-the previous link phases (Octave text, old JLD2) they are taken equal to the current ones: the
+the previous link phases (older JLD2 files) they are taken equal to the current ones: the
 first step after the load then freezes the links in the band substeps, as 1.2 did.
 """
 function load_state(path::AbstractString, gr::Grid)
     w = read_state(path)
+    if haskey(w,"mesh_spacing") && Tuple(w["mesh_spacing"]) != (gr.dx,gr.dy,gr.dz)
+        throw(ArgumentError("checkpoint and requested mesh spacings differ"))
+    end
     N = haskey(w, "nbands") ? Int(w["nbands"]) : 2
     G = ntuple(µ -> ComplexF64.(w["G$µ"]), N)
     sz = (gr.Nx + 1, gr.Ny + 1, gr.Nz + 1)

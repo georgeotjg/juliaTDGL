@@ -1,0 +1,12 @@
+<!-- file: running.html | nav: Operating guide | title: Run, resume and read a field | sections: contact|Contact example;hardware|CPU and NVIDIA;restart|Resume and readout -->
+<h1>Run, resume and read a field</h1>
+<h2 id="contact">Contact example</h2>
+<p>The distributed example weakens a rectangle in a two-band sample and drives two short current ladders. Use the <a href="examples/contact/run.toml">run file</a> and <a href="examples/contact/contacto.toml">shape</a> together. In the distribution they are under <code>examples/contact/</code>. From the extracted root, run</p>
+<pre><code>julia --project=gtdgl -e 'using Pkg; Pkg.instantiate()'
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact</code></pre>
+<h2 id="hardware">CPU and NVIDIA</h2>
+<p>The terminal menu starts with <code>julia utilidades/scripts/tdgl_tui.jl</code>. Select the run TOML and choose <code>cpu</code>, <code>cuda</code>, <code>ka-cpu</code> or <code>auto</code>. The CLI accepts the same values via <code>--backend</code> or <code>backend</code> in the TOML <code>[run]</code> table. Auto probes CUDA starting at 13,824 sample cells. CPU is the default. CUDA requires a functional NVIDIA driver and a Julia project providing CUDA.jl. Set <code>TDGL_CUDA_PROJECT</code> to use an external project that resolves both packages in the extraction. Inspect the actual device, accelerated step count and fallback count. The same TOML defines the physical run.</p>
+<h2 id="restart">Resume and readout</h2>
+<p>After a clean stop at a completed current point, add <code>--resume</code> with the same run directory and input. The contact example retains each closed rung. The independent replay example resumes from the first rung of each polarity and checks the final arrays against an uninterrupted run.</p>
+<pre><code>julia --project=gtdgl examples/contact/check_restart.jl runs/contact runs/resumed</code></pre>
+<p>The <a href="operations.pdf">numerical and operating guide (PDF)</a> gives an in-memory example for the magnetic flux through a finite aperture, solver controls and interpretation of thermal errors. The <a href="https://github.com/georgeotjg/juliaTDGL/blob/e39ad62581dcb718e472de49eac0a5f540590f15/docs/solver_guide_2.pdf">archived release manual</a> records the assumptions and benchmarks of its own edition.</p>

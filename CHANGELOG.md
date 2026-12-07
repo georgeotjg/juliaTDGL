@@ -1,6 +1,40 @@
 # Changelog
 
-## Unreleased
+## 2.2.0
+
+- Rectangular cells are supported in the implicit Maxwell update and free-space magnetic boundary. New checkpoints record the spacings.
+- Sculpted samples use their active links in the free energy. Current plots use the field operator’s link currents. For drag, each band receives half the mixed contribution in section-current reports.
+- Coupled drag can change the automatic step or stage damping. Band substeps with drag express frozen interband sources in the advancing band’s rotating frame.
+- The launcher and terminal menu accept four backend policies. Refinement and hysteresis retain the thermal and electromagnetic state and solver history. Rungs ending at the cycle limit report the number executed.
+- Voxel shape files preserve distinct x, y and z spacings. Older files default to `dy = dx`. The graphical editor reports an unsupported rectangular x–y layer on import.
+- The main launcher accepts `--require-gpu` as an alias for `--backend cuda` and reports conflicting hardware options.
+- Accelerated PCG combines direction-wise dot products. The optional NVIDIA extension batches sufficiently wide middle-axis Float32 transforms. [Development notes](docs/development.md)
+
+## 2.1.0 — Generalized distribution
+
+### Migration from the 2.0 distribution
+
+The active simulation engine is now the multiband Julia package in `gtdgl/`. Launch the monitor with `julia utilidades/scripts/tdgl_tui.jl` and open the geometry editor with `julia utilidades/editor/server.jl`. Scripts that launched the classic package through `tdgl/` need their original release. Existing published tags carry that package, its commands, older manuals and benchmarks. Keep the original release and environment for reproducing a published trajectory.
+
+Checkpoints use JLD2 exclusively. The preceding release remains available to read older text states.
+
+### Physics and measurements
+
+- The constructor checks the gradient stiffness of a material with drag along each spatial axis. A common Euler step without KWT includes a coupled stability limit when drag is active. Fast steps in this regime may decrease. Run files requesting unequal cell spacings report an input error.
+- Mixed-gradient energy and QP conversion use the central drag contribution. Intrinsic condensate heating is evaluated before QP rotation. Uniform infinite QP exchange uses the one-fluid limit.
+- Thermal diffusion uses a simultaneous update. Regional normal heating partitions link power between the half-links and uses the local exchange conductance. Earlier trajectories with these mechanisms can differ. Electric Joule power still uses the preceding field interval at fixed step size.
+- The library measures signed magnetic flux through a finite rectangular aperture, including partial plaquettes. This measures the simulated field at the specified plane.
+
+### Execution and reproducibility
+
+- Both native CPU and strict CUDA use the same physical run file. The optional accelerator environment can live alongside the extraction. File-driven runs record source and environment identities, backend counters where applicable, and checkpoint hashes at restart and completion.
+- The distribution includes a contact example, a restart check, a geometry editor, a run monitor, two current guides and a documentation site. Verify an extraction with `sha256sum -c SHA256SUMS`. The validation page gives the scope of CPU, KernelAbstractions and historical NVIDIA tests.
+
+## Earlier public history
+
+The following entries are preserved from the [preceding public edition](https://github.com/georgeotjg/juliaTDGL/tree/e39ad62581dcb718e472de49eac0a5f540590f15).
+
+### Maintenance on the previous public main
 
 The classic solver is in `tdgl/` and the generalised solver is in `gtdgl/`.
 Use these paths in project activation, scripts and examples on `main`.
@@ -32,7 +66,7 @@ menu launches them; one-band Nb, NbN and a-MoGe in the catalogue, then a three-b
 of the clean MgB₂ file negative (the other models keep their bits); the site has a light/dark switch. In the evening, fixed: with KWT the heat source counted the dissipation of a
 turning phase √(1 + γ̃²|Ψ|²) times over (the TDGL form Γ|Ψ̇|²); it is now the dissipation of the functional with KWT (runs with heat
 and KWT heated too fast; without KWT nothing changes). Details in
-[`gtdgl/CHANGELOG.md`](gtdgl/CHANGELOG.md).
+[`gtdgl/CHANGELOG.md`](https://github.com/georgeotjg/juliaTDGL/blob/e39ad62581dcb718e472de49eac0a5f540590f15/gtdgl/CHANGELOG.md).
 
 **26-oct.** Release 2.0 (`gtdgl/`): a material per region (`material = "name"` on a shape region, `[materials.<name>]` tables
 in the run file, a barrier transparency; `gtdgl/examples/bicapa_tunel.toml`, a tunnel-coupled bilayer). Damped
@@ -45,7 +79,7 @@ superconductor (`absent`), noise, anisotropic bands and heat per material; the i
 the last two steps with a single-precision preconditioner (−55 % per step on the nanowire; the defaults). Thermal noise with KWT fixed: it
 diverged on the two-band box at κ = 2, and when finite its equilibrium was wrong; a KWT band with noise now steps in log-polar form
 with the phase kick inside the stages (SK-ROCK), its equilibrium within 1.2 % of the one without KWT at T̃ = 1e-3 (the stiff π band
-+5–10 % at T̃ = 1e-2 at the production step). Details in [`gtdgl/CHANGELOG.md`](gtdgl/CHANGELOG.md).
++5–10 % at T̃ = 1e-2 at the production step). Details in [`gtdgl/CHANGELOG.md`](https://github.com/georgeotjg/juliaTDGL/blob/e39ad62581dcb718e472de49eac0a5f540590f15/gtdgl/CHANGELOG.md).
 
 **23-oct.** Release 2.0 (`gtdgl/`): two normal fluids with a finite interband quasiparticle exchange (`qp_exchange`; the
 slaved branch imbalance of each band, with KWT, and its exchange), anisotropic bands (a mass per axis), thermal (Langevin)
@@ -57,7 +91,7 @@ detailed balance; with two bands it gives the two-band result to rounding), and 
 sculpted sample (a shape with `vacuum = true`: a free surface, the insulating padding and the leads follow the sample's
 section; `gtdgl/examples/cable_k2.toml`), shape figures on any face (`axis`) and kept figures (`outside`), and the shape editor
 draws figures on its three views (before, only on the top one), with the work face starting through the sample. Details in
-[`gtdgl/CHANGELOG.md`](gtdgl/CHANGELOG.md).
+[`gtdgl/CHANGELOG.md`](https://github.com/georgeotjg/juliaTDGL/blob/e39ad62581dcb718e472de49eac0a5f540590f15/gtdgl/CHANGELOG.md).
 
 **21-oct.** The two-band package (`tdgl/`, metadata 1.3.0) runs the production scheme and the Fast mode by default: `Config(...)`
 is what `Config(:prod; ...)` was, and `run_case` takes `mode=Fast()`. `Config(:legacy; ...)` with `mode=Strict()` is the
@@ -67,10 +101,10 @@ potential switches to the explicit scheme by itself, with a note, instead of an 
 Release 2.0 (`gtdgl/`): the onset by the delay works with the heat model; `sigma_vac` for the insulating buffer in a run
 file; run files for every option in `gtdgl/examples/`; its README says what each release has and what each option costs.
 The launch wizard of the terminal menu launches the same run with release 2.0 (key `l`, then `2`); `dt_scale = 1` is
-validated with KWT for onsets. Details in [`gtdgl/CHANGELOG.md`](gtdgl/CHANGELOG.md).
+validated with KWT for onsets. Details in [`gtdgl/CHANGELOG.md`](https://github.com/georgeotjg/juliaTDGL/blob/e39ad62581dcb718e472de49eac0a5f540590f15/gtdgl/CHANGELOG.md).
 
 **20-oct.** A new release of the package, in `gtdgl/`, next to release 1.2.0 (`tdgl/`), which stays to reproduce the
-published work. Its changes are in [`gtdgl/CHANGELOG.md`](gtdgl/CHANGELOG.md) and its guide is
+published work. Its changes are in [`gtdgl/CHANGELOG.md`](https://github.com/georgeotjg/juliaTDGL/blob/e39ad62581dcb718e472de49eac0a5f540590f15/gtdgl/CHANGELOG.md) and its guide is
 `docs/solver_guide_2.pdf`. In short: N bands with a Josephson matrix; Kramer–Watts-Tobin relaxation per
 band; Runge–Kutta–Legendre stages and a rotating frame for the stiff bands; self-field boundaries `:bar`
 (default) and `:open`; an insulating buffer; the onset by the delay of the first phase slip and a verdict

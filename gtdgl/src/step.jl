@@ -16,10 +16,12 @@ function step!(s::State{N}, st::Stepper{N}; H::Float64, HJ::Float64, tilt::Float
     sk = !isempty(st.ws.Qξ)                  # noise on a KWT band with RKC stages: the draws before the bands (SK-ROCK, noise.jl)
     sk && noise_draw!(st.noise, s, st)
     update_bands!(s, st)
+    # F now contains the intrinsic band increment. The QP potentials for Joule
+    # power are already available. Their unitary turn is a separate substep.
+    st.heat === nothing || heat_step!(s, st)
     st.qpx === nothing || qp_turn!(st.qpx, s, st)
     st.noise === nothing || (sk ? noise_apply!(st.noise, s, st) : noise_kick!(st.noise, s, st))
     supercurrent!(s, st)
-    st.heat === nothing || heat_step!(s, st)
     field_increment!(s, st)
     st.noise !== nothing && st.noise.field && field_kick!(st.noise, s, st)
     if st.imp !== nothing

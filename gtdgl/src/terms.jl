@@ -28,34 +28,75 @@ Base.@kwdef struct Heat
     margin::Int = 0
     cap::Float64 = 1.5
     cut::Float64 = 0.45          # a ladder point with max θ above this is cut ('T')
+    historical_sweep::Bool = false  # 1.2 CPU reproduction of uniform diffusion
 end
+
+Heat(D, γ, η, joule, margin, cap, cut) = Heat(D, γ, η, joule, margin, cap, cut, false)
 
 mutable struct HeatField
     h::Heat
     θ::A3r
+    previous::A3r                 # reusable diffusion stencil input
     T::Float64                    # bath
     diag::Vector{Float64}         # mean dissipation of Ψ, nodes at the cap, mean |E|²
 end
 
+HeatField(h, θ, bath, diag) = HeatField(h, θ, similar(θ), bath, diag)
+
 # drag coefficients of band µ on band ν for one step: (ν_µν rx/Γ̂_µ, ν_µν ry/Γ̂_µ, ν_µν rz/Γ̂_µ)
 _drag_coef(ν::Float64, rx, ry, rz, Γh) = ((ν * rx) / Γh, (ν * ry) / Γh, (ν * rz) / Γh)
 
-# The power a band dissipates at a node over the step (the dissipation of the functional, so that a stationary state does
-# not heat): Γ|Ψ̇|² in TDGL, and with KWT (Γ/s)[|Ψ̇|² + γ̃²(Re Ψ*Ψ̇)²], s = √(1 + γ̃²|Ψ|²): the band equation times Ψ̇*.  The KWT
-# operator slows the amplitude by s and leaves the phase at Γ/s, so Γ|Ψ̇|² overcounted the heat of a turning phase by s (×10 at
-# γ̃ = 10 in a flowing state).  Ψ at the start of the step; with γ̃ = 0 the expression of before, to the bit.
-@inline function _band_heat(Γ::Float64, γk::Float64, g::ComplexF64, f::ComplexF64, invdt2::Float64)
-    γk == 0 && return Γ * (abs2(f - g) * invdt2)
-    γ2 = γk * γk; d = f - g; r = real(conj(g) * d)
+# The same local metric is used for an instantaneous intrinsic velocity and a
+# finite increment. Keep the inverse squared time factor outside the sum.
+@inline function _intrinsic_power(Γ, γk, g, d, invdt2)
+    γk == 0 && return Γ * (abs2(d) * invdt2)
+    γ2 = γk * γk
+    r = real(conj(g) * d)
     (Γ / sqrt(1 + γ2 * abs2(g))) * ((abs2(d) + γ2 * (r * r)) * invdt2)
+end
+
+"""
+    intrinsic_power(band::Band, ψ, velocity)
+
+Instantaneous dimensionless condensate power density at one material node.
+Supply the local band parameters and the intrinsic covariant velocity in the
+same gauge as ψ, before the QP turn. The radial and tangential KWT metric
+weights are Γ√(1+γ²|ψ|²) and Γ/√(1+γ²|ψ|²). For TDGL both equal Γ.
+Joule heating, cell volume and time integration are separate. To evaluate a
+field, broadcast over co-located states and velocities with `Ref(band)`.
+"""
+@inline intrinsic_power(band::Band, ψ::Number, velocity::Number) =
+    _intrinsic_power(band.Γ, band.γkwt, ψ, velocity, 1.0)
+
+@inline _band_heat(Γ::Float64, γk::Float64, g::ComplexF64, f::ComplexF64, invdt2::Float64) =
+    _intrinsic_power(Γ, γk, g, f - g, invdt2)
+
+# Neumann faces belong to the same time level as the interior stencil.
+function _temperature_input!(hf, gr, historical)
+    T = hf.θ
+    (;x1,x2,y1,y2,z1,z2) = gr
+    @inbounds for k in z1:z2+1, j in y1:y2+1
+        T[x1, j, k] = T[x1+1, j, k]; T[x2+1, j, k] = T[x2, j, k]
+    end
+    @inbounds for k in z1:z2+1, i in x1:x2+1
+        T[i, y1, k] = T[i, y1+1, k]; T[i, y2+1, k] = T[i, y2, k]
+    end
+    @inbounds for j in y1:y2+1, i in x1:x2+1
+        T[i, j, z1] = T[i, j, z1+1]; T[i, j, z2+1] = T[i, j, z2]
+    end
+    historical && return T
+    copyto!(hf.previous, T)
 end
 
 """
     heat_step!(s, st)
 
-One step of the temperature field.  Runs after the band update and the supercurrent: F − G is
-the change of Ψ over this step and θ − φ (after the swap of the previous step) the change of the
-link phases, so E_x = Δθ_x/(dx dt).
+One step of the temperature field.  Runs after the intrinsic band update, before the QP phase turn.
+F − G is the intrinsic increment of Ψ and θ − φ (after the swap of the previous step) the change of the
+link phases, so E_x = Δθ_x/(dx dt). The condensate source uses the square of the mean intrinsic
+rate over the outer step, with the KWT metric evaluated at its start. Its time integral approximates
+physical dissipation when the outer step resolves the relaxing modes. Extra RKL/RKC stages extend
+stability; their count alone does not control the error in deposited heat.
 """
 function heat_step!(s::State{N}, st) where N
     hf = st.heat
@@ -68,24 +109,16 @@ function heat_step!(s::State{N}, st) where N
     st.mt === nothing || return _heat_step_mat!(s, st)
     σn = st.model.σn
     Γ = ntuple(µ -> st.model.bands[µ].Γ, N); γk = ntuple(µ -> st.model.bands[µ].γkwt, N)
-    @inbounds for k in z1:z2+1, j in y1:y2+1
-        T[x1, j, k] = T[x1+1, j, k]; T[x2+1, j, k] = T[x2, j, k]
-    end
-    @inbounds for k in z1:z2+1, i in x1:x2+1
-        T[i, y1, k] = T[i, y1+1, k]; T[i, y2+1, k] = T[i, y2, k]
-    end
-    @inbounds for j in y1:y2+1, i in x1:x2+1
-        T[i, j, z1] = T[i, j, z1+1]; T[i, j, z2+1] = T[i, j, z2]
-    end
+    R = _temperature_input!(hf, gr, hp.historical_sweep)
     nclamp = 0; sumd = 0.0; sumE = 0.0; cnt = 0
     m = hp.margin
     lo = x1 + m; hi = x2 + 1 - m
     cx = invdt2 / dx2; cy = invdt2 / dy2; cz = invdt2 / dz2
     f = st.masks.f
     @inbounds for k in z1+1:z2, j in y1+1:y2, i in x1+1:x2
-        q = T[i,j,k]
-        lap = (T[i+1,j,k] - 2q + T[i-1,j,k]) / dx2 + (T[i,j+1,k] - 2q + T[i,j-1,k]) / dy2 +
-              (T[i,j,k+1] - 2q + T[i,j,k-1]) / dz2
+        q = R[i,j,k]
+        lap = (R[i+1,j,k] - 2q + R[i-1,j,k]) / dx2 + (R[i,j+1,k] - 2q + R[i,j-1,k]) / dy2 +
+              (R[i,j,k+1] - 2q + R[i,j,k-1]) / dz2
         dentro = lo < i < hi
         src = 0.0
         if dentro
@@ -124,8 +157,26 @@ function heat_step!(s::State{N}, st) where N
     s
 end
 
-# With materials: the dissipation with each node's Γ, the Joule heat with its σn, and D_T per material (the harmonic mean
-# on each link: the heat flux crosses an interface in series).  The same operations as heat_step! otherwise.
+# Return mean E² (diagnostic) and heat density, separately. D carries the
+# field operator's σ_link/σref. Thermal masks select the receiving nodes.
+@inline function _electric_pair(θ, φ, D, left, right, scale, σref, σnode)
+    @inbounds begin
+        l = abs2(θ[left] - φ[left]); r = abs2(θ[right] - φ[right])
+        e2 = 0.5 * (l+r) * scale
+        power = D === nothing ? σnode*e2 :
+            0.5 * scale * σref^2/σnode * (D[left]^2*l + D[right]^2*r)
+        return e2, power
+    end
+end
+
+@inline function _regional_electric(θx,θy,θz,φx,φy,φz,D,i,j,k,cx,cy,cz,σref,σnode)
+    I = CartesianIndex(i,j,k)
+    x, px = _electric_pair(θx,φx,D === nothing ? nothing : D[1],CartesianIndex(i-1,j,k),I,cx,σref,σnode)
+    y, py = _electric_pair(θy,φy,D === nothing ? nothing : D[2],CartesianIndex(i,j-1,k),I,cy,σref,σnode)
+    z, pz = _electric_pair(θz,φz,D === nothing ? nothing : D[3],CartesianIndex(i,j,k-1),I,cz,σref,σnode)
+    x+y+z, px+py+pz
+end
+
 function _heat_step_mat!(s::State{N}, st) where N
     hf = st.heat; mt = st.mt
     hp = hf.h; T = hf.θ; gr = st.grid; dt = st.dt
@@ -136,28 +187,18 @@ function _heat_step_mat!(s::State{N}, st) where N
     invdt2 = 1 / (dt * dt)
     DT = mt.DT; idx = mt.idx
     hm(a, b) = a == b ? a : 2a * b / (a + b)
-    @inbounds for k in z1:z2+1, j in y1:y2+1
-        T[x1, j, k] = T[x1+1, j, k]; T[x2+1, j, k] = T[x2, j, k]
-    end
-    @inbounds for k in z1:z2+1, i in x1:x2+1
-        T[i, y1, k] = T[i, y1+1, k]; T[i, y2+1, k] = T[i, y2, k]
-    end
-    @inbounds for j in y1:y2+1, i in x1:x2+1
-        T[i, j, z1] = T[i, j, z1+1]; T[i, j, z2+1] = T[i, j, z2]
-    end
+    uni = all(==(hp.D_T), DT)
+    R = _temperature_input!(hf, gr, uni && hp.historical_sweep)
     nclamp = 0; sumd = 0.0; sumE = 0.0; cnt = 0
     m = hp.margin
     lo = x1 + m; hi = x2 + 1 - m
     cx = invdt2 / dx2; cy = invdt2 / dy2; cz = invdt2 / dz2
     f = st.masks.f
-    uni = all(==(hp.D_T), DT)                 # one D_T: today's expression and in-place sweep (and their bits)
-    R = uni ? T : copy(T)                     # D_T per material: the neighbours of the step before (Jacobi), so that the
-                                              # antisymmetric link fluxes conserve the heat content to rounding
     @inbounds for k in z1+1:z2, j in y1+1:y2, i in x1+1:x2
         q = R[i,j,k]
         flux = if uni
-            hp.D_T * ((T[i+1,j,k] - 2q + T[i-1,j,k]) / dx2 + (T[i,j+1,k] - 2q + T[i,j-1,k]) / dy2 +
-                      (T[i,j,k+1] - 2q + T[i,j,k-1]) / dz2)
+            hp.D_T * ((R[i+1,j,k] - 2q + R[i-1,j,k]) / dx2 + (R[i,j+1,k] - 2q + R[i,j-1,k]) / dy2 +
+                      (R[i,j,k+1] - 2q + R[i,j,k-1]) / dz2)
         else
             d0 = DT[idx[i,j,k]]
             (hm(d0, DT[idx[i+1,j,k]]) * (R[i+1,j,k] - q) + hm(d0, DT[idx[i-1,j,k]]) * (R[i-1,j,k] - q)) / dx2 +
@@ -174,16 +215,14 @@ function _heat_step_mat!(s::State{N}, st) where N
         end
         sumd += src; cnt += 1
         if hp.joule
-            e2 = 0.0
+            e2, power = 0.0, 0.0
             if dentro && f[i,j,k] > 0
-                ex = 0.5 * (abs2(s.θx[i-1,j,k] - s.φx[i-1,j,k]) + abs2(s.θx[i,j,k] - s.φx[i,j,k])) * cx
-                ey = 0.5 * (abs2(s.θy[i,j-1,k] - s.φy[i,j-1,k]) + abs2(s.θy[i,j,k] - s.φy[i,j,k])) * cy
-                ez = 0.5 * (abs2(s.θz[i,j,k-1] - s.φz[i,j,k-1]) + abs2(s.θz[i,j,k] - s.φz[i,j,k])) * cz
-                e2 = ex + ey + ez
+                e2, power = _regional_electric(s.θx,s.θy,s.θz,s.φx,s.φy,s.φz,st.D,
+                                               i,j,k,cx,cy,cz,st.model.σn,md.σn)
             end
             sumE += e2
             qj = (st.qpx !== nothing && dentro && f[i,j,k] > 0) ? qp_joule(st.qpx, i, j, k, gr) : 0.0
-            acc = q + dt * (flux + η * ((src + md.σn * e2) + qj))
+            acc = q + dt * (flux + η * ((src + power) + qj))
         else
             acc = q + dt * (flux + η * src)
         end
@@ -193,7 +232,7 @@ function _heat_step_mat!(s::State{N}, st) where N
         elseif θn > hp.cap
             θn = hp.cap; nclamp += 1
         end
-        T[i,j,k] = θn                            # in place, as heat_step!
+        T[i,j,k] = θn
     end
     hf.diag[1] = cnt == 0 ? 0.0 : sumd / cnt
     hf.diag[2] = Float64(nclamp)

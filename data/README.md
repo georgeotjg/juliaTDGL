@@ -1,15 +1,7 @@
-# Regression states
+# Reference states and their units
 
-Stored states that the regression tests compare against, array by array. They guard against changes
-of the code that are not meant to change the results.
+New runs store the complex band amplitudes, link phases and magnetic fields in JLD2. Link phases are dimensionless line integrals. Physical distances are expressed in the reference coherence length. Keep the grid, material and observation protocol with a checkpoint.
 
-| folder | what it is | what it exercises |
-|---|---|---|
-| `reference_12x8x4/` | 12×8×4 notched box, two bands, Γr = 1.3, H = 0.50, J = 0, 300 cycles | the kernel, the field update, the mask; Meissner state (no vortex, no voltage) |
-| `transport_20x14x4/` | 20×14×4 notched box, J = ±0.10, 400 cycles per point | the voltmeter: 105 measuring lines, one vortex, phase slips, the resistive branch and per-line unwrapping; V(+J) = 1.5e-1 against V(−J) = 5.3e-5 |
-| `v14_16x10x4/` | 16×10×4, scalar potential on (Coulomb projection, Dirichlet Φ = 0), J = 0.08, 120 cycles | the scalar-potential step |
+The seven JLD2 fixtures are in `gtdgl/test/golden/`. Five exercise short deterministic advances (production parameters, explicit advance, drag and heat); the other two hold ladder and geometry-mask references. Run `julia --project=gtdgl gtdgl/test/run.jl` from the repository root. Haswell exact comparisons use the Julia and BLAS settings in CI.
 
-The first two were produced by an earlier implementation of the same scheme, the third by this
-package. Each point runs a fixed number of cycles (`eps_conv = 1e-14`, `iter_min = mMax`), so the
-comparison does not depend on a stopping rule. The states are text `.mat` files, read by `read_state`
-(`tdgl/src/octmat.jl`).
+The [preceding public data directory](https://github.com/georgeotjg/juliaTDGL/tree/e39ad62581dcb718e472de49eac0a5f540590f15/data) also includes historical voltage lines and transport outputs in the 20 × 14 × 4 box and the scalar-potential Dirichlet fixture in the 16 × 10 × 4 box. The [original inventory](https://github.com/georgeotjg/juliaTDGL/blob/e39ad62581dcb718e472de49eac0a5f540590f15/data/README.md) gives their protocols. Select that revision when running the classic tests or regenerating fixtures with the classic code.

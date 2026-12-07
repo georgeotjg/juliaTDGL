@@ -103,6 +103,95 @@ function _rkc_ratio(s::Int; ε::Float64=RKC_EPS)        # β/2: the explicit ste
     (1 + ω0) / (2 * Ts / dTs)
 end
 
+# Exact stage responses (R, S0, S1) of one band's integrator (Euler/substeps, RKL1, or damped RKC1):
+#   R : homogeneous amplification Y_s / Y_0 for eigenvalue z = -dt λ
+#   S0: response to constant forcing -z (equals 1 - R)
+#   S1: response to linear ramp forcing -z c_{j-1} from stage link extrapolation χ(c) = χ^n + c Δχ^n
+function _band_stage_responses(z::Float64, s::Int, n::Int, kc::Union{Nothing,RKCCoef})
+    if s == 0
+        h = 1.0 / n
+        yR = 1.0; y0 = 0.0; y1 = 0.0
+        @inbounds for m in 1:n
+            c = (m - 1) / n
+            yR = yR + h * z * yR
+            y0 = y0 + h * (z * y0 - z)
+            y1 = y1 + h * (z * y1 - z * c)
+        end
+        return yR, y0, y1
+    elseif kc !== nothing
+        q = kc.q
+        aR, bR = 1.0, 1.0 + z / q
+        a0, b0 = 0.0, -z / q
+        a1, b1 = 0.0, 0.0
+        @inbounds for j in 2:s
+            μj, νj, cprev = kc.μ[j], kc.ν[j], kc.c[j-1]
+            aR, bR = bR, μj * (bR + (z / q) * bR) + νj * aR
+            a0, b0 = b0, μj * (b0 + (z / q) * (b0 - 1.0)) + νj * a0
+            a1, b1 = b1, μj * (b1 + (z / q) * (b1 - cprev)) + νj * a1
+        end
+        return bR, b0, b1
+    else
+        q = s * (s + 1) / 2
+        aR, bR = 1.0, 1.0 + z / q
+        a0, b0 = 0.0, -z / q
+        a1, b1 = 0.0, 0.0
+        @inbounds for j in 2:s
+            μj = (2j - 1) / j; νj = (1 - j) / j
+            cprev = (j - 1) * j / (s * (s + 1))
+            aR, bR = bR, μj * (bR + (z / q) * bR) + νj * aR
+            a0, b0 = b0, μj * (b0 + (z / q) * (b0 - 1.0)) + νj * a0
+            a1, b1 = b1, μj * (b1 + (z / q) * (b1 - cprev)) + νj * a1
+        end
+        return bR, b0, b1
+    end
+end
+
+# Maximum spectral radius of the (N+1)×(N+1) gauge-invariant companion amplification matrix M(k²)
+# on (ψ_1..ψ_N, Δχ^n) with ψ_µ = φ_µ - χ, coupling interband drag νm, KWT phase mobility,
+# explicit longitudinal Ampère supercurrent, and stage link extrapolation (`extrap`).
+function _drag_spectral_radius(md::Model{N}, gr::Grid, νm::Matrix{Float64}, dt::Float64,
+                               stg::NTuple{N,Int}, nsub::NTuple{N,Int}, rkcc, extrap::Bool) where N
+    bands = md.bands
+    P2 = _psi2_bound(md); P = sqrt.(P2)
+    u = ntuple(µ -> sqrt(1 + bands[µ].γkwt^2 * P2[µ]), N)
+    kx2m = 4 / gr.dx^2; ky2m = 4 / gr.dy^2; kz2m = 4 / gr.dz^2
+    M = zeros(Float64, N + 1, N + 1)
+    ρmax = 0.0
+    rays = ((kx2m, ky2m, kz2m), (kx2m, 0.0, 0.0), (0.0, ky2m, 0.0), (0.0, 0.0, kz2m))
+    for (rxm, rym, rzm) in rays
+        for q in 1:160
+            f = q / 160.0
+            kx2, ky2, kz2 = f * rxm, f * rym, f * rzm
+            ktot = kx2 + ky2 + kz2
+            g_ray = ntuple(µ -> (stiffness(bands[µ], 1) * kx2 + stiffness(bands[µ], 2) * ky2 +
+                                 stiffness(bands[µ], 3) * kz2) / ktot, N)
+            J = ntuple(ν -> (dt / md.σn) * (g_ray[ν] * P2[ν] +
+                            sum((νm[η, ν] * P[η] * P[ν] for η in 1:N if η != ν); init=0.0)), N)
+            fill!(M, 0.0)
+            for µ in 1:N
+                Λµ = g_ray[µ] * ktot
+                zµ = -dt * (u[µ] / bands[µ].Γ) * Λµ
+                kc = rkcc === nothing ? nothing : rkcc[µ]
+                Rµ, S0, S1 = _band_stage_responses(zµ, stg[µ], nsub[µ], kc)
+                M[µ, µ] = Rµ - J[µ]
+                c_drag_sum = 0.0
+                for ν in 1:N
+                    ν == µ && continue
+                    ratio = P[µ] > 0 ? P[ν] / P[µ] : 1.0
+                    w = (νm[µ, ν] / g_ray[µ]) * ratio
+                    M[µ, ν] = -S0 * w - J[ν]
+                    c_drag_sum += w
+                end
+                M[µ, N + 1] = extrap ? S1 * (1.0 + c_drag_sum) : 0.0
+                M[N + 1, µ] = J[µ]
+            end
+            ρ = maximum(abs, eigvals(M))
+            ρ > ρmax && (ρmax = ρ)
+        end
+    end
+    ρmax
+end
+
 # The stability bounds of the bands of one model (bb0 without KWT, bbk with it) and the stiffness sum of the supercurrent bound.
 function _band_bounds(md::Model{N}, gr::Grid, l::Float64; present::NTuple{N,Bool}=ntuple(_ -> true, N)) where N
     bands = md.bands
@@ -158,6 +247,7 @@ struct Workspace
     L::NTuple{6,A3c}                # substep links and their rotation per substep
     W2::A3c                         # third stage buffer of RKL (empty without it)
     Ω::A3r                          # rotation rate of the band being stepped (rotframe; empty without it)
+    cross::Vector{A3c}               # frozen laboratory sources expressed in the active band frame
     Ωs::A3r                         # rotframe with noise: a copy of Ω for its low-pass (empty otherwise)
     R::NTuple{3,A3r}                # rotframe: the phase rate of each link over a step, link and frame together
     Qθ::Vector{A3r}                 # noise on a KWT band with RKC stages (SK-ROCK, noise.jl): the phase kick of each node and
@@ -233,7 +323,7 @@ mode unstable.  1.1 costs at most a stage per band.  Defaults: both on (rotframe
 (false, 1) otherwise, so that every run without KWT keeps its bits.
 `qp_exchange = ν` (two bands; with N bands the matrix of rates ν_µν, `QPExchangeN`): the quasiparticles of each band have their own potential and exchange at the rate ν
 (σ → π, per t_GL), `qp_split` the share of σn of each band's normal fluid (default: the dirty one, ∝ gΓ/β); `nothing`
-(default) is one normal fluid, the exchange infinitely fast: the step of today, to the bit (exchange.jl).  With the insulating
+(default) or a uniform scalar `Inf` in a two-band model selects one normal fluid: the step of today, to the bit (exchange.jl).  With the insulating
 padding the fluids live in the conductor (zero flux to the insulator), in a sculpted sample with the links to its vacuum cut (conjugate
 gradients); with the Joule heat the two fluids add σn Σ s_µ|∇μ_µ|² and the exchange Σ G_µν(μ_µ − μ_ν)² to σn|E|².
 `noise = T̃`: thermal (Langevin) noise on every band at the noise temperature T̃ in the units of the functional, from the
@@ -275,14 +365,37 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
     rkl_margin >= 1 || error("rkl_margin must be >= 1")
     rotframe && !extrap && error("rotframe needs extrap = true (it turns copies of the links)")
     all(>=(0), substeps) || error("substeps must be >= 0")
-    implicit && !(gr.dx == gr.dy == gr.dz) &&
-        error("the implicit curl-curl needs dx = dy = dz (separable solve)")
     l = dl(gr)
     bands = md.bands
     mk.mat !== nothing && materials === nothing &&
         error("the shape names materials (material = \"name\"): pass materials (the [materials.<name>] tables of a run file)")
+    if qp_exchange isa Real && qp_exchange == Inf
+        N == 2 || error("scalar qp_exchange is defined for two bands")
+        if qp_rates !== nothing
+            materials !== nothing && length(qp_rates) == 1+length(materials) && all(==(Inf),qp_rates) ||
+                error("uniform infinite exchange needs infinite rates in all materials; for mixed rates the first material must have finite exchange")
+        end
+        qp_split === nothing || (length(qp_split) == 2 && all(x -> isfinite(x) && x > 0, qp_split)) ||
+            error("qp_split requires two positive finite shares")
+        qp_exchange = nothing
+    end
     mats = materials === nothing ? nothing : _check_materials(md, materials, mk, heat, drag, qp_exchange, noise, absent)
     abs_m = mats === nothing ? nothing : _absent_matrix(absent, length(mats), N)
+    νm = drag === nothing ? nothing : drag isa Real ? (N == 2 ? [0.0 drag; drag 0.0] :
+         error("drag: a number is for two bands; give the matrix")) : Float64.(drag)
+    if νm !== nothing
+        size(νm) == (N, N) && issymmetric(νm) && all(isfinite, νm) ||
+            throw(ArgumentError("drag requires a finite symmetric $N×$N matrix"))
+        # Normalize by the diagonal band stiffnesses. A negative gradient mode
+        # softens without bound under spatial refinement. Allow the marginal
+        # semidefinite limit to rounding accuracy. Only off-diagonal drag enters.
+        for axis in 1:3
+            root_g = ntuple(b -> sqrt(stiffness(bands[b], axis)), N)
+            M = [i == j ? 1.0 : νm[i,j] / (root_g[i] * root_g[j]) for i in 1:N, j in 1:N]
+            maximum(abs, M) <= 1 + N*eps(Float64) && eigmin(Symmetric(M)) >= -N*eps(Float64)*opnorm(M, Inf) ||
+                throw(ArgumentError("drag gives a negative or nonfinite gradient stiffness on axis $(("x","y","z")[axis])"))
+        end
+    end
     bb0, bbk, λL = _band_bounds(md, gr, l)
     bsc_m = Inf                                       # the supercurrent bound of the other materials (σn per region)
     if mats !== nothing
@@ -321,6 +434,25 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
     end
     limit = names[argmin(collect(cands))]
 
+    # With one common Euler stage, every other band enters at the old state.
+    # Bound the coupled block rows: a covariant lattice Laplacian has norm at
+    # most 4 Σ 1/h², and the local Josephson block contributes |γᵢⱼ|.
+    # Apply only if the previously selected step would exceed the coupled limit.
+    if νm !== nothing && !kwt && all(isone, nsub) &&
+            (!rkl || rkl_margin * dt <= 0.99 * minimum(bbk) * (1 + 1e-12)) &&
+            any(i != j && !iszero(νm[i,j]) for i in 1:N, j in 1:N)
+        k2max = 4 * (1/gr.dx^2 + 1/gr.dy^2 + 1/gr.dz^2)
+        rate = maximum(1:N) do i
+            cross = sum((k2max * abs(νm[i,j]) + abs(md.γ[i][j]) for j in 1:N if i != j); init=0.0)
+            2/bb0[i] + cross/bands[i].Γ
+        end
+        dt_joint = 0.99 * 2/rate
+        if dt_joint < dt
+            dt = dt_joint
+            limit = "coupled bands (Euler with drag)"
+        end
+    end
+
     rx = dt / gr.dx^2; ry = dt / gr.dy^2; rz = dt / gr.dz^2
     bc = ntuple(µ -> _bandcoef(md, µ, dt, rx, ry, rz, bands[µ].ma), N)
     # RKL1 (Meyer, Balsara & Aslam, J. Comput. Phys. 257, 594 (2014)): s stages advance a band dt with
@@ -328,25 +460,63 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
     # linearised band operator is (KWT factor, symmetric positive per node) × (Hessian of F): real
     # spectrum, what the method needs.
     haskwt(µ) = bands[µ].γkwt > 0 || (materials !== nothing && any(m -> m.bands[µ].γkwt > 0, materials))
-    stg = ntuple(N) do µ
-        rkl || return 0
-        r = rkl_margin * dt / (0.99 * bbk[µ])
-        r <= 1 + 1e-12 && return 0
-        s = 1
-        while s * (s + 1) ÷ 2 < r - 1e-12; s += 1; end
-        if rkc                                           # RKC only where it saves a stage; elsewhere RKL and its bits
-            q = 2
-            while _rkc_ratio(q; ε=Float64(rkc_damping)) < r - 1e-12; q += 1; end
-            # (the sign marks the band for RKC, undone below); with noise a KWT band takes RKC even at the same count (SK-ROCK)
-            (q < s || (noise !== nothing && haskwt(µ))) && (s = -q)
+    function _plan_stages(dt_cur::Float64, ε_cur::Float64, force_rkc::Bool, nsub_base::NTuple{N,Int})
+        stg_l = ntuple(N) do µ
+            rkl || return 0
+            r = rkl_margin * dt_cur / (0.99 * bbk[µ])
+            r <= 1 + 1e-12 && return 0
+            s = 1
+            while s * (s + 1) ÷ 2 < r - 1e-12; s += 1; end
+            if rkc                                           # RKC only where it saves a stage (or forced for drag damping)
+                q = 2
+                while _rkc_ratio(q; ε=ε_cur) < r - 1e-12; q += 1; end
+                (force_rkc || q < s || (noise !== nothing && haskwt(µ))) && (s = -q)
+            end
+            s
         end
-        s
+        usec_l = ntuple(µ -> stg_l[µ] < 0, N)
+        skb_l = ntuple(µ -> noise !== nothing && rkc && usec_l[µ] && haskwt(µ), N)
+        stg_a = abs.(stg_l)
+        nsub_l = ntuple(µ -> stg_a[µ] > 0 ? 1 : (rkl ? nsub_base[µ] :
+                         (substeps[µ] == 0 ? max(1, ceil(Int, dt_cur / (0.99 * bb[µ]) - 1e-12)) : substeps[µ])), N)
+        rkcc_l = rkc ? ntuple(µ -> usec_l[µ] ? RKCCoef(stg_a[µ]; ε=ε_cur) : nothing, N) : nothing
+        stg_a, usec_l, skb_l, nsub_l, rkcc_l
     end
-    usec = ntuple(µ -> stg[µ] < 0, N)
-    # noise on a KWT band with RKC stages: SK-ROCK (noise.jl); with RKL stages the kick stays after the step: a warning
-    skb = ntuple(µ -> noise !== nothing && rkc && usec[µ] && haskwt(µ), N)
-    stg = abs.(stg)
-    nsub = ntuple(µ -> stg[µ] > 0 ? 1 : nsub[µ], N)
+    stg, usec, skb, nsub, rkcc = _plan_stages(dt, Float64(rkc_damping), false, nsub)
+
+    # Coupled spectral stability guard for interband drag under RKC, RKL, KWT or multirate substeps:
+    # interior negative extrema of R_µ(z) amplify antisymmetric phase modes when α = |ν|/√(g_i g_j) exceeds (1−|r|)/(1+|r|).
+    if νm !== nothing && any(i != j && !iszero(νm[i,j]) for i in 1:N, j in 1:N)
+        ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap)
+        if ρ_drag > 1.0 + 1e-6
+            αmax = maximum(abs(νm[i,j]) / sqrt(stiffness(bands[i], ax) * stiffness(bands[j], ax))
+                           for ax in 1:3, i in 1:N, j in 1:N if i != j)
+            ε_drag = Float64(rkc_damping)
+            force_rkc = false
+            if rkc && any(>(0), stg)
+                αc = min(αmax, 0.98)
+                ε_drag = clamp(max(ε_drag, 0.6 * acosh((1 + αc) / max(1 - αc, 0.02))^2), ε_drag, 16.0)
+                force_rkc = true
+                stg, usec, skb, nsub, rkcc = _plan_stages(dt, ε_drag, true, nsub)
+                ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap)
+            end
+            if ρ_drag > 1.0 + 1e-6
+                target_ρ = 1.0 + 1e-6   # physical neutral modes can have unit gain
+                for _ in 1:48
+                    dt *= 0.85
+                    stg, usec, skb, nsub, rkcc = _plan_stages(dt, ε_drag, force_rkc, nsub)
+                    ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap)
+                    ρ_drag <= target_ρ && break
+                end
+                ρ_drag <= target_ρ || error("the sampled coupled drag modes remain unstable after step reduction")
+                limit = (all(iszero, stg) && all(isone, nsub) && !kwt) ?
+                        "coupled bands (Euler with drag)" : "coupled bands (spectral drag)"
+                rx = dt / gr.dx^2; ry = dt / gr.dy^2; rz = dt / gr.dz^2
+                bc = ntuple(µ -> _bandcoef(md, µ, dt, rx, ry, rz, bands[µ].ma), N)
+            end
+        end
+    end
+
     # noise with KWT: RKL stages keep the kick after the step, which over-heats the stiff phase modes and biases the equilibrium
     # 10–25 % low at T̃ = 1e-2 without a sign: an error (no earlier run depends on it: they diverged); the Euler substeps
     # are biased as much as RKC with SK-ROCK at the production step (π −7 % against +10 % at T̃ = 1e-2) and converge with dt:
@@ -359,7 +529,6 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
               "T̃ = 1e-2 on the two-band box at the production step; it converges as dt resolves them). rkl = \"rkc\" (the default) " *
               "puts the noise inside the stages (SK-ROCK)." maxlog=1
     end
-    rkcc = rkc ? ntuple(µ -> usec[µ] ? RKCCoef(stg[µ]; ε=Float64(rkc_damping)) : nothing, N) : nothing
     divisor(µ) = stg[µ] > 0 ? (rkcc !== nothing && rkcc[µ] !== nothing ? rkcc[µ].q : stg[µ] * (stg[µ] + 1) ÷ 2) : nsub[µ]
     bcs = ntuple(N) do µ
         stg[µ] > 0 ? _divided(bc[µ], divisor(µ)) : nsub[µ] == 1 ? bc[µ] : _divided(bc[µ], nsub[µ])
@@ -396,16 +565,12 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
                     zeros(ComplexF64, gr.Nx+1, gr.Ny, gr.Nz+1), zeros(ComplexF64, gr.Nx+1, gr.Ny+1, gr.Nz)),
                    any(>(0), stg) ? zeros(ComplexF64, sz) : zeros(ComplexF64, 0, 0, 0),
                    rotframe ? zeros(sz) : zeros(0, 0, 0),
-                   rotframe && noise !== nothing ? zeros(sz) : zeros(0, 0, 0),
+                   rotframe && νm !== nothing && (any(>(1), nsub) || any(>(1), stg)) ? [zeros(ComplexF64, sz) for _ in 1:N] : A3c[],
+                   rotframe && (noise !== nothing || νm !== nothing) ? zeros(sz) : zeros(0, 0, 0),
                    rotframe ? (zeros(gr.Nx, gr.Ny+1, gr.Nz+1), zeros(gr.Nx+1, gr.Ny, gr.Nz+1), zeros(gr.Nx+1, gr.Ny+1, gr.Nz)) :
                               (zeros(0, 0, 0), zeros(0, 0, 0), zeros(0, 0, 0)),
                    any(skb) ? [zeros(sz) for _ in 1:N] : A3r[], any(skb) ? [zeros(ComplexF64, sz) for _ in 1:N] : A3c[])
     hf = heat === nothing ? nothing : HeatField(heat, fill(md.T, sz), md.T, zeros(3))
-    νm = drag === nothing ? nothing : drag isa Real ? (N == 2 ? [0.0 drag; drag 0.0] :
-         error("drag: a number is for two bands; give the matrix")) : Float64.(drag)
-    if νm !== nothing
-        size(νm) == (N, N) && νm == transpose(νm) || error("drag must be a symmetric $N×$N matrix")
-    end
     dragν = νm === nothing ? nothing : ntuple(µ -> ntuple(ν -> νm[µ, ν], N), N)
     dragc = νm === nothing ? nothing : ntuple(N) do µ
         Γh = dt / (dt / bands[µ].Γ)

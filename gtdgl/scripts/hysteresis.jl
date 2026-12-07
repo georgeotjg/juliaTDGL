@@ -59,9 +59,8 @@ L = if resume
     resume_ladder(st, pol .* Jl; H=c.H, label=lab, pr=pr, out_dir=od)
 else
     s, w = load_state(ck, c.grid)
-    TDGL.restore_open!(st, w)
-    st.heat === nothing || copyto!(st.heat.θ, w["Temp"])
-    ladder(st, s, pol .* Jl; H=c.H, label=lab, pr=pr, out_dir=od)
+    TDGL._restore_rung_fields!(st, w)
+    ladder(st, s, pol .* Jl; H=c.H, label=lab, pr=pr, out_dir=od, seed_history=w)
 end
 TDGL.ladder_done(joinpath(od, "restart", "state_$lab.jld2")) || (tui_status(od, "$lab down branch stopped (STOP.txt): --resume continues it"); exit(0))
 tui_status(od, "$lab down branch done")

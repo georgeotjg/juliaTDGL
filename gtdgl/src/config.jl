@@ -151,17 +151,21 @@ _holds_ladder(od) = isfile(joinpath(od, "j_history.csv")) || isdir(joinpath(od, 
 function _scheme_defaults!(sk::AbstractDict, od::AbstractString)
     f = joinpath(od, "scheme_defaults.toml")
     d = isfile(f) ? TOML.parsefile(f) : _holds_ladder(od) ? SCHEME_DEFAULTS_BEFORE : SCHEME_DEFAULTS
-    for (k, v) in d; get!(sk, Symbol(k), v); end
+    for (k, v) in d
+        k == "backend" || get!(sk, Symbol(k), v)
+    end
     # a key its file does not have was not a default when the run started: the value of before
     isfile(f) && for (k, v) in SCHEME_DEFAULTS_BEFORE; get!(sk, Symbol(k), v); end
     sk
 end
-function _keep_scheme_defaults(od::AbstractString, sk::AbstractDict)
+function _keep_scheme_defaults(od::AbstractString, sk::AbstractDict; backend="cpu")
     f = joinpath(od, "scheme_defaults.toml"); isfile(f) && return f
     tmp = tempname(od; cleanup=false)
     open(tmp, "w") do io
         println(io, "# the defaults of the scheme this run started with (TDGL 2.0; a key of [scheme] in run.toml wins)")
-        TOML.print(io, Dict(k => sk[Symbol(k)] for k in keys(SCHEME_DEFAULTS)))
+        defaults = Dict{String,Any}(k => sk[Symbol(k)] for k in keys(SCHEME_DEFAULTS))
+        defaults["backend"] = backend
+        TOML.print(io, defaults)
     end
     mv(tmp, f; force=true); f
 end
@@ -173,9 +177,13 @@ Reads a run file: `(model, info, grid, masks, geom, scheme, protocol, J, H, out_
 """
 function load_config(path::AbstractString)
     raw = TOML.parsefile(path)
+    get(raw, "run", nothing) isa AbstractDict || throw(ArgumentError("run file requires a [run] table"))
+    haskey(raw["run"], "J") || throw(ArgumentError("[run] requires a current ladder J"))
     md, info = material(raw["material"])
     ms = raw["mesh"]
-    gr = Grid(ms["nx"], ms["ny"], ms["nz"]; dx=Float64(ms["dx"]), buf=get(ms, "buf", 1),
+    dx = Float64(ms["dx"])
+    dy, dz = Float64(get(ms, "dy", dx)), Float64(get(ms, "dz", dx))
+    gr = Grid(ms["nx"], ms["ny"], ms["nz"]; dx, dy, dz, buf=get(ms, "buf", 1),
               bufx=get(ms, "bufx", get(ms, "buf", 1)), bufy=get(ms, "bufy", get(ms, "buf", 1)),
               bufz=get(ms, "bufz", get(ms, "buf", 1)))
     gk = _sym(get(raw, "geometry", Dict()))
@@ -266,15 +274,43 @@ function _json(io, d::AbstractDict, ind::Int=0)
 end
 _json(io, x::NamedTuple, ind::Int=0) = _json(io, Dict(string(k) => v for (k, v) in pairs(x)), ind)
 
-function _git_rev()
-    dir = dirname(@__DIR__)
+function _git_rev(dir=dirname(@__DIR__))
     try
+        # An extracted package can sit inside an unrelated Git working tree.
+        success(pipeline(`git -C $dir ls-files --error-unmatch -- src/TDGL.jl`, stdout=devnull, stderr=devnull)) || return "unknown"
         h = readchomp(pipeline(`git -C $dir rev-parse --short HEAD`, stderr=devnull))
         d = readchomp(pipeline(`git -C $dir status --porcelain -- src`, stderr=devnull))
         isempty(d) ? h : h * "+dirty"
     catch
         "unknown"
     end
+end
+
+# SHA-256 of a canonical list of actual package sources. Stable across extraction paths.
+function _source_identity(dir=dirname(@__DIR__))
+    paths = ["Project.toml"]
+    for subdir in ("src", "ext")
+        source = joinpath(dir, subdir)
+        isdir(source) || continue
+        for (root, _, names) in walkdir(source), name in names
+            endswith(name, ".jl") && push!(paths, replace(relpath(joinpath(root, name), dir), '\\' => '/'))
+        end
+    end
+    rows = IOBuffer()
+    for path in sort!(paths)
+        println(rows, bytes2hex(open(SHA.sha256, joinpath(dir,path))), "  ", path)
+    end
+    bytes2hex(SHA.sha256(take!(rows)))
+end
+
+function _code_identity(dir=dirname(@__DIR__))
+    info = Dict("version" => CODE_VERSION, "commit" => _git_rev(dir), "julia" => string(VERSION),
+                "solver_source_sha256" => _source_identity(dir))
+    manifest = joinpath(dirname(dir), "SHA256SUMS")
+    if isfile(manifest) && any(line -> occursin(r"^[0-9a-f]{64}  gtdgl/Project\.toml$", line), eachline(manifest))
+        info["distribution_manifest_sha256"] = bytes2hex(open(SHA.sha256, manifest))
+    end
+    info
 end
 
 # The run file into the folder (run.toml), or the check that the one there is the same.  The menu starts the two
@@ -374,7 +410,7 @@ one per closed point, with all the ladder carries).
   second, with the other ended, writes the summary.
 """
 function run_config(path::AbstractString; out_dir::Union{Nothing,String}=nothing, resume::Bool=false,
-                    polarity::Symbol=:both)
+                    polarity::Symbol=:both, launch_backend="cpu")
     c = load_config(path)
     od = out_dir === nothing ? c.out_dir : out_dir
     isempty(od) || _scheme_defaults!(c.scheme, od)
@@ -385,7 +421,7 @@ function run_config(path::AbstractString; out_dir::Union{Nothing,String}=nothing
         !resume && any(isfile, mine) &&
             error("$od already holds a ladder ($(join(filter(isfile, mine), ", "))): resume = true continues it, or use another folder")
         mkpath(joinpath(od, "output"))
-        _keep_run_toml(path, od); _keep_shape(c, od); _keep_start(c, path, od); _keep_scheme_defaults(od, c.scheme)
+        _keep_run_toml(path, od); _keep_shape(c, od); _keep_start(c, path, od); _keep_scheme_defaults(od, c.scheme; backend=launch_backend)
     end
     split = polarity !== :both && !isempty(od)
     split && write(joinpath(od, "julia_$(labels[1]).pid"), string(getpid(), "\n"))
@@ -445,7 +481,7 @@ function summary_dict(st::Stepper{N}, c, r; wall_min=NaN) where N
         data
     end
     Dict{String,Any}(
-        "code" => Dict("version" => CODE_VERSION, "commit" => _git_rev(), "julia" => string(VERSION)),
+        "code" => _code_identity(),
         "units" => "lengths xi_1, time t_GL = xi_1^2/D_1, field Hc2 of band 1, current J0",
         "material" => Dict("name" => c.info["name"], "regime_note" => c.info["regime"],
                            "kappa" => md.κ, "sigma_n" => md.σn, "T" => md.T,
@@ -456,7 +492,7 @@ function summary_dict(st::Stepper{N}, c, r; wall_min=NaN) where N
                            "gamma" => [collect(md.γ[µ]) for µ in 1:N]),
         "regime" => reg === nothing ? Dict() : Dict(string(k) => v for (k, v) in pairs(reg)),
         "mesh" => Dict("sample_cells" => [gr.x2 - gr.x1 + 1, gr.y2 - gr.y1 + 1, gr.z2 - gr.z1 + 1],
-                       "dx" => gr.dx, "padding" => [gr.x1 - 1, gr.y1 - 1, gr.z1 - 1],
+                       "dx" => gr.dx, "dy" => gr.dy, "dz" => gr.dz, "padding" => [gr.x1 - 1, gr.y1 - 1, gr.z1 - 1],
                        "ghost_links" => !hasproperty(c, :raw) || get(get(c.raw, "mesh", Dict()), "ghost_links", true) !== false),
         "geometry" => c.geom.GEOM_MODE,
         "materials" => st.mt === nothing ? nothing : Dict("names" => c.geom.materials, "transparency" => [collect(r) for r in eachrow(st.mt.t)],

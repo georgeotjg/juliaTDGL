@@ -682,7 +682,22 @@ end
     end
     _, st0 = heated(nothing); _, st6 = heated(1e6); s1, st1 = heated(1.0)
     @test maximum(abs.(st6.heat.θ .- st0.heat.θ)) < 1e-5 * maximum(st0.heat.θ)
-    @test maximum(st1.heat.θ) > 1.2 * maximum(st0.heat.θ)
+    # From the same driven state the QP Joule term is the only extra heat
+    # source in this step. Diffusion reads the same initial temperature in the
+    # two runs. Undo the bath factor to measure the additional power per node.
+    control = deepcopy(s1)
+    copyto!(st0.heat.θ, st1.heat.θ)
+    step!(control, st0; H=H, HJ=selffield(st0, 0.9))
+    step!(s1, st1; H=H, HJ=selffield(st1, 0.9))
+    ΔT = st1.heat.θ - st0.heat.θ
+    dt = st1.dt
+    measured = Float64[]; expected = Float64[]
+    for k in gr.z1+1:gr.z2, j in gr.y1+1:gr.y2, i in gr.x1+1:gr.x2
+        push!(measured, (1 + dt * hp.gamma_bath) * ΔT[i,j,k] / (dt * hp.eta))
+        push!(expected, mk.f[i,j,k] > 0 ? TDGL.qp_joule(st1.qpx,i,j,k,gr) : 0.)
+    end
+    @test maximum(expected)>0 && measured ≈ expected
+    @test st1.heat.diag[2] == st0.heat.diag[2] == 0
     qx = st1.qpx; i, j, k = gr.x1 + 6, gr.y1 + 3, gr.z1 + 2; δ = qx.δ; d = gr.dx
     g2 = sum(0.5 * ((δ[(i,j,k) .+ e...] - δ[i,j,k])^2 + (δ[i,j,k] - δ[(i,j,k) .- e...])^2) for e in ((1,0,0), (0,1,0), (0,0,1))) / d^2
     @test TDGL.qp_joule(qx, i, j, k, gr) ≈ qx.σn * qx.s[1] * qx.s[2] * g2 + qx.G * δ[i,j,k]^2

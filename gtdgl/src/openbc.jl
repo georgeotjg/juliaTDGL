@@ -95,6 +95,58 @@ end
 _lgf(G, R, i, j, k) = (i = abs(i); j = abs(j); k = abs(k);
                        max(i, j, k) <= R ? G[i+1, j+1, k+1] : _lgf_far(i, j, k))
 
+# Fourier coefficients of exp(x*(cos(k)-1)), including all signed offsets
+# needed by the free-space convolution. The FFT period resolves both the
+# requested offsets and the width sqrt(x) of the lattice heat kernel.
+function _heat_coefficients(n, x)
+    if x > max(1024, 32*(n+1)^2)
+        return map(0:n) do m
+            term = total = 1.0
+            for j in 1:8
+                term *= ((2j-1)^2 - 4.0*m^2)/(8j*x)
+                total += term
+            end
+            total/sqrt(2pi*x)
+        end
+    end
+    period = nextpow(2, max(2n+2, ceil(Int, 16sqrt(x))+32))
+    real.(FFTW.rfft([exp(-2x*sinpi(k/period)^2) for k in 0:period-1])[1:n+1]) ./ period
+end
+
+# Integrated heat kernel of the orthorhombic seven-point operator with a
+# Kronecker unit source. Units are length squared; the final conversion to
+# link angle multiplies this kernel by h_component / κ².
+function _ortho_green(extent, h)
+    scale = maximum(h)
+    spacing = h ./ scale
+    G = zeros(extent .+ 1)
+    x, w = _gauss_legendre(24)
+    function accumulate!(t, weight)
+        bx, by, bz = ntuple(i -> _heat_coefficients(extent[i], 2t/spacing[i]^2), 3)
+        for k in eachindex(bz), j in eachindex(by)
+            coeff = weight * bz[k] * by[j]
+            @inbounds for i in eachindex(bx)
+                G[i,j,k] += coeff * bx[i]
+            end
+        end
+    end
+    left, right = 0.0, minimum(spacing)^2
+    cutoff = max(1.0, maximum(extent .* spacing)^2)
+    while left < cutoff
+        for q in eachindex(x)
+            accumulate!((left+right+(right-left)*x[q])/2, w[q]*(right-left)/2)
+        end
+        left, right = right, 4right
+    end
+    # Complete the infinite tail with u = 1/sqrt(t), smooth at u = 0.
+    umax = inv(sqrt(left))
+    for q in eachindex(x)
+        u = umax*(1+x[q])/2
+        accumulate!(inv(u^2), w[q]*umax/u^3)
+    end
+    G .*= scale^2
+end
+
 # --- the open boundary ----------------------------------------------------------------------
 
 mutable struct OpenBC
@@ -110,8 +162,9 @@ end
 
 function OpenBC(gr::Grid, κ::Float64, bar; every::Int, R::Int=8)
     (; Nx, Ny, Nz, dx, dy, dz) = gr
-    dx == dy == dz || error(":open needs dx = dy = dz")
-    G = lattice_green(R)
+    cubic = dx == dy == dz
+    h = (dx, dy, dz)
+    G = cubic ? lattice_green(R) : _ortho_green((Nx+1, Ny+1, Nz+1), h)
     shapes = ((Nx, Ny+1, Nz+1), (Nx+1, Ny, Nz+1), (Nx+1, Ny+1, Nz))
     fac = dx^3 / κ^2
     Ghat = Vector{Array{ComplexF64,3}}(undef, 3); bufs = Vector{Array{Float64,3}}(undef, 3)
@@ -119,7 +172,12 @@ function OpenBC(gr::Grid, κ::Float64, bar; every::Int, R::Int=8)
     for (c, sz) in enumerate(shapes)
         M = 2 .* sz
         off(a, n) = a <= n ? a - 1 : a - 1 - 2n          # 1-based padded index -> signed offset
-        Gm = [fac * _lgf(G, R, off(a, sz[1]), off(b, sz[2]), off(d, sz[3])) for a in 1:M[1], b in 1:M[2], d in 1:M[3]]
+        function kernel(i, j, k)
+            cubic && return fac * _lgf(G, R, i, j, k)
+            h[c]/κ^2 * G[abs(i)+1, abs(j)+1, abs(k)+1]
+        end
+        Gm = [kernel(off(a, sz[1]), off(b, sz[2]), off(d, sz[3]))
+              for a in 1:M[1], b in 1:M[2], d in 1:M[3]]
         bufs[c] = zeros(M)
         fwd[c] = plan_rfft(bufs[c]; flags=FFTW.ESTIMATE)
         Ghat[c] = fwd[c] * Gm

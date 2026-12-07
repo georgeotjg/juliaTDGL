@@ -1,4 +1,4 @@
-# juliaTDGL 2 (`TDGL` 2.0)
+# TDGL 2.2 — generalized multiband solver
 
 A three-dimensional generalised time-dependent Ginzburg–Landau (gTDGL) solver in Julia for multiband superconductors
 under applied field and transport current: any number of bands coupled by a Josephson matrix, each with its own
@@ -10,7 +10,7 @@ that brackets onsets by the delay of the first phase slip.
 
 **Author:** Jorge Alfredo Robles Calderón — Departamento de Física, Universidad Nacional de Colombia, Bogotá.
 
-The model, the numerics, the protocol and the checks are described in [`docs/solver_guide_2.pdf`](../docs/solver_guide_2.pdf).
+In the distribution, the [physics guide](../docs/physics.pdf) describes the model and observables. The [operating guide](../docs/operations.pdf) covers integration, run files, restarts and checks.
 
 **Quick start** (Julia 1.13 or later):
 
@@ -164,14 +164,11 @@ L  = ladder(st, initial_state(md, gr, mk, 0.03), [0.0, 0.5, 0.7, 0.74]; H=0.03,
 delay_bracket(L)
 ```
 
-The terminal menu of release 1.2 (`tdgl/scripts/tdgl-tui.sh`) lists the runs of 2.0 that have an `out_dir`, launches
-one from a run file (key `n`; two CPUs run the polarities in parallel), stops it after the current point (`s`) and resumes
-it (`u`). Its launch wizard (`l`: starting point, geometry, parameters, optional term) ends with the choice of release:
-`2` writes the run file of release 2 (the two-band model of 1.2, KWT off) into the run folder and launches it.
+The terminal menu (`julia utilidades/scripts/tdgl_tui.jl`) lists runs and launches gtdgl from a TOML file (keys `l` and `n`). Use `s` to request a stop and `u` to resume a managed run from its checkpoint.
 
 ## Which release, which option
 
-| | release 1.2 (`tdgl/`) | release 2.0 (`gtdgl/`) |
+| | release 1.2 (`tdgl/`) | release 2.2 (`gtdgl/`) |
 |---|---|---|
 | bands | 2 | N, a Josephson matrix, passive bands |
 | KWT relaxation | — | per band |
@@ -191,7 +188,7 @@ it (`u`). Its launch wizard (`l`: starting point, geometry, parameters, optional
 | stop and resume | yes | CPU with matched arithmetic; GPU within tolerance (see below) |
 | shapes, catalogue and editor | yes (figures on any face, kept or removed) | the same, and vacuum: a sculpted sample (a cable, a film with a hole) with leads of its own section |
 
-Use 1.2 for the scalar potential, for the `Strict` mode, or to reproduce the published work of release 1.x; 2.0 for the rest.
+Use the [historical release tags](https://github.com/georgeotjg/juliaTDGL/tags) for the classic scalar-potential implementation, its `Strict` mode and reproduction of release 1.x calculations.
 
 The configuration rejects combinations for which the corresponding discretization is not implemented:
 
@@ -199,10 +196,11 @@ The configuration rejects combinations for which the corresponding discretizatio
   RKC and Euler substeps are supported, with Euler warning about equilibrium bias for stiff bands. `noise_field` also
   requires the order-parameter noise amplitude.
 - Sculpted vacuum requires insulating padding and a `:bar` or `:open` boundary; heat, drag and `:slab` are excluded.
+- For interband drag, the gradient matrix on each axis must be positive semidefinite. Its diagonal is the band stiffness on that axis and its off-diagonal entries are the supplied drag coefficients. For two bands this requires |ν| ≤ √(g₁g₂) on every axis. At equality a gradient mode has zero stiffness.
 - Regional materials cannot be combined with drag or the matrix form of N normal fluids. The scalar two-band exchange
   is supported, with a consistent conductivity split. Materials share the global number of bands, κ and reference
   temperature; an absent band can be specified in a secondary material. Transparency matrices are symmetric in (0, 1].
-- The implicit field solver and the open boundary require `dx = dy = dz`. The rotating frame requires extrapolation.
+- The implicit field solver and the open boundary accept independent positive spacings along the three axes. The rotating frame requires extrapolation.
 
 These guards apply before selecting the CPU or GPU backend; implementation coverage does not certify every parameter
 combination. Main checkpoints retain auxiliary state for resuming. Replaying an older ring-buffer entry has a separate
@@ -294,9 +292,10 @@ A rung of 1600 t_GL is about two minutes without KWT. What it costs in accuracy:
   (`sigma_vac`) and costs what it costs (about 8 times a metal buffer); its surface is free (zero flux), its leads take its
   section, and J is the current density (the sample carries J times its meshed section). Not with heat or drag.
   f = 0 is a normal metal, not vacuum.
-- **The implicit solve needs dx = dy = dz.**
+- The implicit solve uses the link-angle metric on rectangular cells. The optional mesh keys `dy` and `dz` default to `dx`.
 - **A ladder with noise**: a silent rung is one that holds `t_min_GL_res` without a phase slip (there is no fixed point
   with noise); an escape time is a distribution, so for one, many seeds.
+- For trajectory analysis, `intrinsic_power(band, ψ, velocity)` evaluates the positive TDGL/KWT quadratic form at a material node. Use the intrinsic covariant velocity before the QP turn. Integrating this density requires weights in space and time; the endpoint heat estimate uses the mean velocity over one outer step.
 - **Noise with the heat model** is refused (its source would count the kicks as dissipation).
 - **Noise with KWT** (fixed 26-oct: SK-ROCK inside the RKC stages, the band in log-polar form): ⟨|Ψ|²⟩ within 1.2 % of the
   value without KWT at T̃ = 1e-3; at T̃ = 1e-2 the stiff π band +5–10 % at the production step (check it with `dt_scale` or quote
@@ -308,8 +307,7 @@ A rung of 1600 t_GL is about two minutes without KWT. What it costs in accuracy:
 - **Optional GPU backend.** [TDGLGPU](../gpu/TDGLGPU/README.md) accelerates ladder cycles using KernelAbstractions
   and CUDA. Install CUDA separately. Measurements, checkpoints, direct `step!` calls, open-boundary FFTs and random draws
   remain on the host. CPU-backend agreement and actual CUDA validation are separate checks; see the package README.
-  `--require-gpu` rejects an unsupported ladder stepper instead of CPU fallback. Loading JLD2 rebuilds link exponentials
-  on the host, so GPU continuation is checked within tolerance, not generally to the bit.
+  `--require-gpu` rejects an unsupported ladder stepper instead of CPU fallback. Checkpoints contain link angles. KA-CPU reconstructs both link levels with its device kernel. Exact restart comparisons cover the tested cases.
 - **Replaying buffered rungs.** `confirm_replay = true` in `[protocol]` saves the field PCG warm start and the
   random stream of each buffered silent rung when delay confirmation is enabled. This adds up to two PCG
   solutions of memory and checkpoint payload per buffered rung. Confirmations run on the host. Exact replay

@@ -37,6 +37,45 @@ function magnetization(hz, H::Float64, gr::Grid)
 end
 
 """
+    rectangular_flux(hz, gr, k; x=(xmin,xmax), y=(ymin,ymax))
+
+Signed flux of the stored z field through a rectangular aperture on plane
+index `k`. Pass `state.hz` (or another z-plaquette field on the same grid).
+Positive flux points along +z. The height of plane k is (k-gr.z1)*gr.dz
+relative to the lower material face, with no interpolation in z. For GPU
+states pass the host field from a checkpoint or a completed host transfer.
+Coordinates are in mesh length units from the lower material faces at
+`gr.x1` and `gr.y1`. Each plaquette contributes its field times its area
+inside the aperture. The rectangle must fit inside the computational box.
+Padding and prescribed faces contribute their stored values when selected.
+The result has units of field times area (divide by 2π for flux quanta in
+the solver's normalization).
+"""
+function rectangular_flux(hz::AbstractArray{<:Real,3}, gr::Grid, k::Integer; x, y)
+    Base.require_one_based_indexing(hz)
+    size(hz) == (gr.Nx,gr.Ny,gr.Nz+1) || throw(DimensionMismatch("expected a z-plaquette field"))
+    checkbounds(hz, 1, 1, k)
+    function intervals(bounds, origin, n, d)
+        length(bounds)==2 || throw(ArgumentError("expected two aperture bounds per axis"))
+        lo,hi = bounds
+        (1-origin)*d <= lo < hi <= (n+1-origin)*d || throw(ArgumentError("aperture outside grid or empty"))
+        first = clamp(origin + floor(Int,lo/d)-1,1,n)
+        last = clamp(origin + ceil(Int,hi/d),1,n)
+        cells = first:last
+        widths = [max(0.0, min(hi,(i+1-origin)*d)-max(lo,(i-origin)*d)) for i in cells]
+        return cells,widths
+    end
+    ix,wx = intervals(x,gr.x1,gr.Nx,gr.dx)
+    iy,wy = intervals(y,gr.y1,gr.Ny,gr.dy)
+    flux = 0.0
+    for (b,j) in enumerate(iy), (a,i) in enumerate(ix)
+        area = wx[a]*wy[b]
+        iszero(area) || (flux += area*hz[i,j,k])
+    end
+    return flux
+end
+
+"""
     count_vortices(psi, Vx, Vy, hz, f, gr, kc) -> (Nv, nmap, Nv_loop, loop_ok)
 
 Vorticity of one band from the phase winding, plaquette by plaquette, in the plane z = kc: the
@@ -78,20 +117,29 @@ end
 
 Supercurrent of each band through the plane of x links at index `i`, summed over the section
 of the sample (units J₀ξ₁²): g_µ Im(Ψ_µ* V Ψ_µ[+x])/dx dy dz (the link product carries J_s dx).
-Their shares are the band partition of the current.
+The x stiffness and the active link weights are those used by Ampère's law.
+For drag the mixed current has no unique band attribution. Here each member
+of a pair receives half its mixed current, so the section sum gives the full
+supercurrent. The signs follow the positive x coordinate.
 """
 function band_currents(s::State{N}, st::Stepper{N}; i::Int=oround(st.grid.Nx / 2)) where N
-    gr = st.grid; w = st.w
+    gr = st.grid
     ntuple(N) do µ
-        G = s.G[µ]; acc = 0.0
-        if st.mt === nothing
-            @inbounds for k in gr.z1:gr.z2+1, j in gr.y1:gr.y2+1
-                acc += w[µ]*imag((conj(G[i,j,k])*s.Vx[i,j,k])*G[i+1,j,k])
-            end
-        else
-            ρ = st.mt.ρ[µ][1]
-            @inbounds for k in gr.z1:gr.z2+1, j in gr.y1:gr.y2+1
-                acc += (w[µ]*ρ[i,j,k])*imag((conj(G[i,j,k])*s.Vx[i,j,k])*G[i+1,j,k])
+        G = s.G[µ]
+        ρ = st.mt === nothing ? st.masks.τx : st.mt.ρ[µ][1]
+        acc = 0.0
+        @inbounds for k in gr.z1:gr.z2+1, j in gr.y1:gr.y2+1
+            U = s.Vx[i,j,k]
+            left = conj(G[i,j,k])*U
+            right = G[i+1,j,k]
+            acc += (st.wa[1][µ]*ρ[i,j,k])*imag(left*right)
+            if st.dragν !== nothing
+                for η in 1:N
+                    η == µ && continue
+                    other = s.G[η]
+                    mixed = left*other[i+1,j,k] + (conj(other[i,j,k])*U)*right
+                    acc += 0.5*st.dragν[µ][η]*ρ[i,j,k]*imag(mixed)
+                end
             end
         end
         acc / gr.dx * gr.dy * gr.dz
@@ -227,6 +275,8 @@ end
 The discrete functional whose gradient the band equations are, at zero applied field:
 F = Σ_int dV [−f ε_µ|Ψ_µ|² + β_µ|Ψ_µ|⁴/2] − Σ_int dV Σ_{µ<ν} 2γ_µν Re(Ψ_µ*Ψ_ν)
   + Σ_{int–int links} dV g_µ |V Ψ_µ' − Ψ_µ|²/dl² + κ² Σ_plaquettes dV h².
+For real symmetric drag add 2 dV ν_µν Re[conj(V Ψ_µ' − Ψ_µ)(V Ψ_ν' − Ψ_ν)]/dl²
+on each interior link, once per unordered band pair.
 The unknowns are the interior nodes (x1+1:x2, y1+1:y2, z1+1:z2); the face nodes are ghosts
 (UΨ_int), so an interior–ghost link carries no gradient and no current.  The links that join two
 ghost nodes (along a face of the box) carry a supercurrent in Ampère (τ = 1, as in 1.x) but no
@@ -236,18 +286,30 @@ function free_energy(s::State{N}, st::Stepper{N}) where N
     md = st.model; gr = st.grid; f = st.masks.f
     (; x1, x2, y1, y2, z1, z2, dx, dy, dz) = gr
     dV = dx * dy * dz; F = 0.0
-    mt = st.mt
+    mt = st.mt; mk = st.masks
     @inbounds for µ in 1:N
         G = s.G[µ]
         gx, gy, gz = stiffness(md.bands[µ], 1), stiffness(md.bands[µ], 2), stiffness(md.bands[µ], 3)
         for k in z1+1:z2, j in y1+1:y2, i in x1+1:x2
+            mk.vac !== nothing && mk.vac[i,j,k] && continue
             a2 = abs2(G[i,j,k])
             # with materials: the node's ε, β and Josephson row, and the link weights ρ of the band (materials.jl)
             m = mt === nothing ? md : mt.models[mt.idx[i,j,k]]
-            rx, ry, rz = mt === nothing ? (1.0, 1.0, 1.0) : (mt.ρ[µ][1][i,j,k], mt.ρ[µ][2][i,j,k], mt.ρ[µ][3][i,j,k])
+            rx, ry, rz = mt === nothing ? (mk.τx[i,j,k], mk.τy[i,j,k], mk.τz[i,j,k]) :
+                                          (mt.ρ[µ][1][i,j,k], mt.ρ[µ][2][i,j,k], mt.ρ[µ][3][i,j,k])
             F += dV * (-f[i,j,k] * eps_band(m, µ) * a2 + m.bands[µ].β * a2^2 / 2)
             for ν in µ+1:N
                 F -= dV * 2 * m.γ[µ][ν] * real(conj(G[i,j,k]) * s.G[ν][i,j,k])
+                if st.dragν !== nothing && st.dragν[µ][ν] != 0
+                    Q = s.G[ν]
+                    weight = 2 * st.dragν[µ][ν] * dV
+                    i < x2 && (F += weight * real(conj(s.Vx[i,j,k]*G[i+1,j,k] - G[i,j,k]) *
+                                                        (s.Vx[i,j,k]*Q[i+1,j,k] - Q[i,j,k])) / dx^2)
+                    j < y2 && (F += weight * real(conj(s.Vy[i,j,k]*G[i,j+1,k] - G[i,j,k]) *
+                                                        (s.Vy[i,j,k]*Q[i,j+1,k] - Q[i,j,k])) / dy^2)
+                    k < z2 && (F += weight * real(conj(s.Vz[i,j,k]*G[i,j,k+1] - G[i,j,k]) *
+                                                        (s.Vz[i,j,k]*Q[i,j,k+1] - Q[i,j,k])) / dz^2)
+                end
             end
             i < x2 && (F += dV * (gx * rx) * abs2(s.Vx[i,j,k] * G[i+1,j,k] - G[i,j,k]) / dx^2)
             j < y2 && (F += dV * (gy * ry) * abs2(s.Vy[i,j,k] * G[i,j+1,k] - G[i,j,k]) / dy^2)
@@ -277,12 +339,16 @@ end
 """
     dissipation(s0, s1, st) -> (D, W)
 
-Over one step from the state `s0` (a copy) to `s1`: the dissipated power
+Over one step from the state `s0` (a copy) to `s1`: the endpoint power estimate
 D = 2 Σ_int dV Γ_µ|ΔΨ_µ/dt|² + 2 Σ_links dV σ_l (Δθ/dl dt)² (with KWT the band term is (Γ/s)[|Ψ̇|² + γ̃²(Re Ψ*Ψ̇)²],
 s = √(1 + γ̃²|Ψ|²), at Ψ of `s0`: the heat source of terms.jl), and the power of the ghost-link
 supercurrents, W = 2 Σ_ghost links (dV/dl²) J_l Δθ/dt (J_l the link current of `s0`, as Ampère uses
-it).  Without applied field and injection, the semi-discrete balance is dF/dt = −D + W; with the
-ghost links off (τ = 0) W = 0 and F is a Lyapunov function of the scheme.
+it). The deterministic isothermal one-fluid balance at zero external drive is
+dF/dt = −D + W in the resolved-step limit. With two normal fluids the band
+difference here includes the QP turn and D omits the separate QP Joule term.
+With noise it also includes the kicks, whose squared rate grows as 1/dt.
+For these cases the returned pair is a kinematic endpoint diagnostic. For
+intrinsic heat evaluate `intrinsic_power` on a resolved intrinsic velocity.
 """
 function dissipation(s0::State{N}, s1::State{N}, st::Stepper{N}) where N
     md = st.model; gr = st.grid; dt = st.dt

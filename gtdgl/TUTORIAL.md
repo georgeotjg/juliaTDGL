@@ -25,7 +25,7 @@ wait
 
 Two processes run the two polarities in parallel into the same folder; the second to end writes
 `runs/mine/output/summary.json`, with the onset bracket of each polarity and the efficiency η. The terminal menu
-(`julia tdgl/scripts/tdgl_tui.jl`) lists the run while it goes: key `n` launches a run file from the menu itself.
+(`julia utilidades/scripts/tdgl_tui.jl`) lists the run while it goes: key `n` launches a run file from the menu itself.
 
 ## 3. Look at it
 
@@ -73,7 +73,7 @@ menu: `m` in the details of the run, `w` to open the page.
 
 ## 6. Change the physics
 
-- **Another shape:** draw it in the editor (`tdgl/editor/shape_editor.html`, or key `g` of the menu) and name it in
+- **Another shape:** draw it in the editor (`utilidades/editor/shape_editor.html`, or key `g` of the menu) and name it in
   `[geometry] geom_file`. A shape with vacuum needs `sigma_vac` in `[scheme]`: 0.01; 0.1 runs 1.5 times faster and gave the same onsets in the
   notched nanowire, but a resistive voltage 16 % lower.
 - **Another material:** the bands in `[material]` (`[[material.band]]` tables: `xi_ratio`, `a`, `Gamma`, `gamma_kwt`), or a file
@@ -96,5 +96,5 @@ writes one CSV with a row per run: its options, brackets, η and code version.
 ## Where to read more
 
 - `README.md`: what the code solves, the options and the checks.
-- `docs/solver_guide_2.pdf`: the model, the discretisation, the protocol of measurement and the limitations.
+- [Physical guide](../docs/physics.pdf) and [operating guide](../docs/operations.pdf): the model, the discretisation, the protocol of measurement and the limitations.
 - `gtdgl/tools/README.md`: every tool.

@@ -37,6 +37,7 @@ export GPUStepper, GState, device_state, device_state!, host_state!, gpu_step!, 
 Whether `TDGLGPU` runs the step of this Stepper, and if not the first option it does not have yet.
 """
 function supported(st::Stepper)
+    st.heat !== nothing && st.heat.h.historical_sweep && return (false, "historical CPU heat sweep")
     if st.qpx !== nothing
         st.qpx isa TDGL.QPExchangeN && st.mt !== nothing && return (false, "N normal fluids with materials")
     end
@@ -89,6 +90,7 @@ struct GSep{M,V,R}
     Vy::M; Uy::M; sy::V
     Vz::M; Uz::M; sz::V
     a::Float64
+    metric::NTuple{3,Float64}
     rx::NTuple{3,UnitRange{Int}}; ry::NTuple{3,UnitRange{Int}}; rz::NTuple{3,UnitRange{Int}}
     BX::R; BY::R; BZ::R
     fx::NTuple{3,R}; bx::NTuple{3,R}; fy::NTuple{3,R}; by::NTuple{3,R}; fz::NTuple{3,R}; bz::NTuple{3,R}
@@ -96,7 +98,7 @@ end
 _ax3(backend, S) = (_dev(backend, S.A1), _dev(backend, S.A2), _dev(backend, S.A3))
 GSep(backend, S::SepSolver) =
     GSep(_dev(backend, S.Vx), _dev(backend, S.Ux), _dev(backend, S.sx), _dev(backend, S.Vy), _dev(backend, S.Uy),
-         _dev(backend, S.sy), _dev(backend, S.Vz), _dev(backend, S.Uz), _dev(backend, S.sz), S.a, S.rx, S.ry, S.rz,
+         _dev(backend, S.sy), _dev(backend, S.Vz), _dev(backend, S.Uz), _dev(backend, S.sz), S.a, S.metric, S.rx, S.ry, S.rz,
          _dev(backend, S.BX), _dev(backend, S.BY), _dev(backend, S.BZ),
          _ax3(backend, S.fx), _ax3(backend, S.bx), _ax3(backend, S.fy), _ax3(backend, S.by), _ax3(backend, S.fz), _ax3(backend, S.bz))
 
@@ -122,17 +124,23 @@ end
 end
 _unwrap(M::Union{Adjoint,Transpose}) = (parent(M), true)
 _unwrap(M) = (M, false)
+const _DIM2_F32_HOOK = Ref{Any}(nothing)
 function _dim2!(A2, A1, M2, gs)
     if gs.backend isa KA.CPU
         for k in 1:size(A1, 3); mul!(view(A2, :, :, k), view(A1, :, :, k), M2); end
     else
         P, tr = _unwrap(M2)
-        _launch(gs, _dim2_k!, size(A2), A2, A1, P, tr)
+        h = _DIM2_F32_HOOK[]
+        if h !== nothing && eltype(A2) === Float32 && size(A1, 2) >= 40 && applicable(h, A2, A1, P, tr)
+            h(A2, A1, P, tr)
+        else
+            _launch(gs, _dim2_k!, size(A2), A2, A1, P, tr)
+        end
     end
     A2
 end
 
-@kernel function _modes!(X, Y, Z, @Const(sx), @Const(sy), @Const(sz), a)
+@kernel function _modes!(X, Y, Z, @Const(sx), @Const(sy), @Const(sz), a, metric)
     mx, my, mz = @index(Global, NTuple)
     @inbounds begin
         k1, k2, k3 = sx[mx], sy[my], sz[mz]
@@ -140,12 +148,12 @@ end
         if k2s != 0
             o = zero(k2s)
             x1 = mx > 1 ? X[mx-1, my, mz] : o
-            y1 = my > 1 ? Y[mx, my-1, mz] : o
-            z1 = mz > 1 ? Z[mx, my, mz-1] : o
+            y1 = my > 1 ? metric[2]*Y[mx, my-1, mz] : o
+            z1 = mz > 1 ? metric[3]*Z[mx, my, mz-1] : o
             d = (k1*x1 + k2*y1 + k3*z1) / k2s; f = 1 / (1 + a*k2s)
             mx > 1 && (X[mx-1, my, mz] = k1*d + f*(x1 - k1*d))
-            my > 1 && (Y[mx, my-1, mz] = k2*d + f*(y1 - k2*d))
-            mz > 1 && (Z[mx, my, mz-1] = k3*d + f*(z1 - k3*d))
+            my > 1 && (Y[mx, my-1, mz] = (k2*d + f*(y1 - k2*d))/metric[2])
+            mz > 1 && (Z[mx, my, mz-1] = (k3*d + f*(z1 - k3*d))/metric[3])
         end
     end
 end
@@ -154,7 +162,7 @@ function _sep_solve!(S::GSep, gs)
     X = _tx!(S.fx, S.BX, transpose(S.Ux), S.Vy, S.Vz, gs)
     Y = _tx!(S.fy, S.BY, transpose(S.Vx), S.Uy, S.Vz, gs)
     Z = _tx!(S.fz, S.BZ, transpose(S.Vx), S.Vy, S.Uz, gs)
-    _launch(gs, _modes!, (length(S.sx), length(S.sy), length(S.sz)), X, Y, Z, S.sx, S.sy, S.sz, S.a)
+    _launch(gs, _modes!, (length(S.sx), length(S.sy), length(S.sz)), X, Y, Z, S.sx, S.sy, S.sz, S.a, S.metric)
     _hsync(gs)
     # the back transform: transpose(M') = M for the real bases (what transpose(S.Ux') of the CPU code multiplies by)
     S.BX .= _tx!(S.bx, X, S.Ux, S.Vy', S.Vz', gs)
@@ -180,6 +188,337 @@ function _implicit_curl!(g::GState, S::GSep, gs)
 end
 
 # ---------------------------------------------------------------------------
+#  deterministic zero-alloc 2-stage @localmem reduction buffer (works on CUDA and KA-CPU)
+# ---------------------------------------------------------------------------
+const _RED_BS = 256
+const _RED_MAXB = 256
+
+struct GReduce{V}
+    p1::V
+    p2::V
+    out::V
+    hout::Vector{Float64}
+end
+GReduce(backend) = GReduce(KA.zeros(backend, Float64, _RED_MAXB),
+                           KA.zeros(backend, Float64, _RED_MAXB),
+                           KA.zeros(backend, Float64, 2),
+                           zeros(Float64, 2))
+@inline _red_nb(ntot::Int) = Int32(clamp(cld(ntot, _RED_BS), 1, _RED_MAXB))
+
+@kernel function _red_fin1_k!(out, @Const(p1), nb::Int32)
+    lid = @index(Local, Linear)
+    sh = @localmem Float64 (256,)
+    @inbounds sh[lid] = lid <= nb ? p1[lid] : 0.0
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh[lid] += sh[lid + 128]); @synchronize()
+        lid <=  64 && (sh[lid] += sh[lid +  64]); @synchronize()
+        lid <=  32 && (sh[lid] += sh[lid +  32]); @synchronize()
+        lid <=  16 && (sh[lid] += sh[lid +  16]); @synchronize()
+        lid <=   8 && (sh[lid] += sh[lid +   8]); @synchronize()
+        lid <=   4 && (sh[lid] += sh[lid +   4]); @synchronize()
+        lid <=   2 && (sh[lid] += sh[lid +   2]); @synchronize()
+        lid ==   1 && (out[1] = sh[1] + sh[2])
+    end
+end
+
+@kernel function _red_fin2_k!(out, @Const(p1), @Const(p2), nb::Int32)
+    lid = @index(Local, Linear)
+    sh1 = @localmem Float64 (256,)
+    sh2 = @localmem Float64 (256,)
+    @inbounds begin
+        sh1[lid] = lid <= nb ? p1[lid] : 0.0
+        sh2[lid] = lid <= nb ? p2[lid] : 0.0
+    end
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh1[lid] += sh1[lid + 128]; sh2[lid] += sh2[lid + 128]); @synchronize()
+        lid <=  64 && (sh1[lid] += sh1[lid +  64]; sh2[lid] += sh2[lid +  64]); @synchronize()
+        lid <=  32 && (sh1[lid] += sh1[lid +  32]; sh2[lid] += sh2[lid +  32]); @synchronize()
+        lid <=  16 && (sh1[lid] += sh1[lid +  16]; sh2[lid] += sh2[lid +  16]); @synchronize()
+        lid <=   8 && (sh1[lid] += sh1[lid +   8]; sh2[lid] += sh2[lid +   8]); @synchronize()
+        lid <=   4 && (sh1[lid] += sh1[lid +   4]; sh2[lid] += sh2[lid +   4]); @synchronize()
+        lid <=   2 && (sh1[lid] += sh1[lid +   2]; sh2[lid] += sh2[lid +   2]); @synchronize()
+        lid ==   1 && (out[1] = sh1[1] + sh1[2]; out[2] = sh2[1] + sh2[2])
+    end
+end
+
+function _red_read1(red::GReduce, gs, nb::Int32)
+    _red_fin1_k!(gs.backend, _RED_BS)(red.out, red.p1, nb; ndrange=_RED_BS)
+    _hsync(gs)
+    copyto!(red.hout, 1, red.out, 1, 1)
+    red.hout[1]
+end
+function _red_read2(red::GReduce, gs, nb::Int32)
+    _red_fin2_k!(gs.backend, _RED_BS)(red.out, red.p1, red.p2, nb; ndrange=_RED_BS)
+    _hsync(gs)
+    copyto!(red.hout, 1, red.out, 1, 2)
+    red.hout[1], red.hout[2]
+end
+
+@inline function _ijk32(t::Int32, lx::Int32, ly::Int32)
+    q = t ÷ lx
+    i = t - q * lx + Int32(2)
+    k = q ÷ ly
+    j = q - k * ly + Int32(2)
+    i, j, k + Int32(2)
+end
+
+@kernel function _pcg_dot3_k!(p1, @Const(a1), @Const(a2), @Const(a3), @Const(b1), @Const(b2), @Const(b3),
+                              n1::Int32, n2::Int32, ntot::Int32, stride::Int32, weight::NTuple{3,Float64})
+    lid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    sh = @localmem Float64 (256,)
+    acc = 0.0
+    idx = Int32((gid - 1) * 256 + lid)
+    n12 = n1 + n2
+    @inbounds while idx <= ntot
+        if idx <= n1
+            acc += weight[1] * (a1[idx] * b1[idx])
+        elseif idx <= n12
+            l = idx - n1
+            acc += weight[2] * (a2[l] * b2[l])
+        else
+            l = idx - n12
+            acc += weight[3] * (a3[l] * b3[l])
+        end
+        idx += stride
+    end
+    @inbounds sh[lid] = acc
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh[lid] += sh[lid + 128]); @synchronize()
+        lid <=  64 && (sh[lid] += sh[lid +  64]); @synchronize()
+        lid <=  32 && (sh[lid] += sh[lid +  32]); @synchronize()
+        lid <=  16 && (sh[lid] += sh[lid +  16]); @synchronize()
+        lid <=   8 && (sh[lid] += sh[lid +   8]); @synchronize()
+        lid <=   4 && (sh[lid] += sh[lid +   4]); @synchronize()
+        lid <=   2 && (sh[lid] += sh[lid +   2]); @synchronize()
+        lid ==   1 && (p1[gid] = sh[1] + sh[2])
+    end
+end
+
+@kernel function _pcg_pAp_k!(p1, @Const(P1), @Const(P2), @Const(P3), @Const(Q1), @Const(Q2), @Const(Q3),
+                             lx1::Int32, ly1::Int32, n1::Int32, lx2::Int32, ly2::Int32, n2::Int32,
+                             lx3::Int32, ly3::Int32, ntot::Int32, stride::Int32, weight::NTuple{3,Float64})
+    lid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    sh = @localmem Float64 (256,)
+    acc = 0.0
+    idx = Int32((gid - 1) * 256 + lid)
+    n12 = n1 + n2
+    @inbounds while idx <= ntot
+        if idx <= n1
+            i, j, k = _ijk32(idx - Int32(1), lx1, ly1)
+            acc += weight[1] * (P1[i,j,k] * Q1[i,j,k])
+        elseif idx <= n12
+            i, j, k = _ijk32(idx - n1 - Int32(1), lx2, ly2)
+            acc += weight[2] * (P2[i,j,k] * Q2[i,j,k])
+        else
+            i, j, k = _ijk32(idx - n12 - Int32(1), lx3, ly3)
+            acc += weight[3] * (P3[i,j,k] * Q3[i,j,k])
+        end
+        idx += stride
+    end
+    @inbounds sh[lid] = acc
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh[lid] += sh[lid + 128]); @synchronize()
+        lid <=  64 && (sh[lid] += sh[lid +  64]); @synchronize()
+        lid <=  32 && (sh[lid] += sh[lid +  32]); @synchronize()
+        lid <=  16 && (sh[lid] += sh[lid +  16]); @synchronize()
+        lid <=   8 && (sh[lid] += sh[lid +   8]); @synchronize()
+        lid <=   4 && (sh[lid] += sh[lid +   4]); @synchronize()
+        lid <=   2 && (sh[lid] += sh[lid +   2]); @synchronize()
+        lid ==   1 && (p1[gid] = sh[1] + sh[2])
+    end
+end
+
+@kernel function _pcg_xr_rnorm_k!(p1, x1, x2, x3, r1, r2, r3,
+                                  @Const(P1), @Const(P2), @Const(P3), @Const(Q1), @Const(Q2), @Const(Q3),
+                                  α::Float64, lx1::Int32, ly1::Int32, n1::Int32, lx2::Int32, ly2::Int32, n2::Int32,
+                                  lx3::Int32, ly3::Int32, ntot::Int32, stride::Int32, weight::NTuple{3,Float64})
+    lid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    sh = @localmem Float64 (256,)
+    acc = 0.0
+    idx = Int32((gid - 1) * 256 + lid)
+    n12 = n1 + n2
+    @inbounds while idx <= ntot
+        if idx <= n1
+            i, j, k = _ijk32(idx - Int32(1), lx1, ly1)
+            x1[idx] += α * P1[i,j,k]
+            rn = r1[idx] - α * Q1[i,j,k]
+            r1[idx] = rn
+            acc += weight[1] * (rn * rn)
+        elseif idx <= n12
+            l = idx - n1
+            i, j, k = _ijk32(l - Int32(1), lx2, ly2)
+            x2[l] += α * P2[i,j,k]
+            rn = r2[l] - α * Q2[i,j,k]
+            r2[l] = rn
+            acc += weight[2] * (rn * rn)
+        else
+            l = idx - n12
+            i, j, k = _ijk32(l - Int32(1), lx3, ly3)
+            x3[l] += α * P3[i,j,k]
+            rn = r3[l] - α * Q3[i,j,k]
+            r3[l] = rn
+            acc += weight[3] * (rn * rn)
+        end
+        idx += stride
+    end
+    @inbounds sh[lid] = acc
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh[lid] += sh[lid + 128]); @synchronize()
+        lid <=  64 && (sh[lid] += sh[lid +  64]); @synchronize()
+        lid <=  32 && (sh[lid] += sh[lid +  32]); @synchronize()
+        lid <=  16 && (sh[lid] += sh[lid +  16]); @synchronize()
+        lid <=   8 && (sh[lid] += sh[lid +   8]); @synchronize()
+        lid <=   4 && (sh[lid] += sh[lid +   4]); @synchronize()
+        lid <=   2 && (sh[lid] += sh[lid +   2]); @synchronize()
+        lid ==   1 && (p1[gid] = sh[1] + sh[2])
+    end
+end
+
+@kernel function _pcg_res_rnorm_k!(p1, r1, r2, r3, @Const(b1), @Const(b2), @Const(b3),
+                                   @Const(Q1), @Const(Q2), @Const(Q3),
+                                   lx1::Int32, ly1::Int32, n1::Int32, lx2::Int32, ly2::Int32, n2::Int32,
+                                   lx3::Int32, ly3::Int32, ntot::Int32, stride::Int32, weight::NTuple{3,Float64})
+    lid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    sh = @localmem Float64 (256,)
+    acc = 0.0
+    idx = Int32((gid - 1) * 256 + lid)
+    n12 = n1 + n2
+    @inbounds while idx <= ntot
+        if idx <= n1
+            i, j, k = _ijk32(idx - Int32(1), lx1, ly1)
+            rn = b1[idx] - Q1[i,j,k]
+            r1[idx] = rn
+            acc += weight[1] * (rn * rn)
+        elseif idx <= n12
+            l = idx - n1
+            i, j, k = _ijk32(l - Int32(1), lx2, ly2)
+            rn = b2[l] - Q2[i,j,k]
+            r2[l] = rn
+            acc += weight[2] * (rn * rn)
+        else
+            l = idx - n12
+            i, j, k = _ijk32(l - Int32(1), lx3, ly3)
+            rn = b3[l] - Q3[i,j,k]
+            r3[l] = rn
+            acc += weight[3] * (rn * rn)
+        end
+        idx += stride
+    end
+    @inbounds sh[lid] = acc
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh[lid] += sh[lid + 128]); @synchronize()
+        lid <=  64 && (sh[lid] += sh[lid +  64]); @synchronize()
+        lid <=  32 && (sh[lid] += sh[lid +  32]); @synchronize()
+        lid <=  16 && (sh[lid] += sh[lid +  16]); @synchronize()
+        lid <=   8 && (sh[lid] += sh[lid +   8]); @synchronize()
+        lid <=   4 && (sh[lid] += sh[lid +   4]); @synchronize()
+        lid <=   2 && (sh[lid] += sh[lid +   2]); @synchronize()
+        lid ==   1 && (p1[gid] = sh[1] + sh[2])
+    end
+end
+
+@kernel function _pcg_rz_zold_k!(p1, p2, @Const(r1), @Const(r2), @Const(r3),
+                                 @Const(z1), @Const(z2), @Const(z3), zo1, zo2, zo3,
+                                 n1::Int32, n2::Int32, ntot::Int32, stride::Int32, weight::NTuple{3,Float64})
+    lid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    sh1 = @localmem Float64 (256,)
+    sh2 = @localmem Float64 (256,)
+    acc1 = 0.0; acc2 = 0.0
+    idx = Int32((gid - 1) * 256 + lid)
+    n12 = n1 + n2
+    @inbounds while idx <= ntot
+        if idx <= n1
+            rv = r1[idx]; zv = z1[idx]
+            acc1 += weight[1] * (rv * zv)
+            acc2 += weight[1] * (rv * zo1[idx])
+            zo1[idx] = zv
+        elseif idx <= n12
+            l = idx - n1
+            rv = r2[l]; zv = z2[l]
+            acc1 += weight[2] * (rv * zv)
+            acc2 += weight[2] * (rv * zo2[l])
+            zo2[l] = zv
+        else
+            l = idx - n12
+            rv = r3[l]; zv = z3[l]
+            acc1 += weight[3] * (rv * zv)
+            acc2 += weight[3] * (rv * zo3[l])
+            zo3[l] = zv
+        end
+        idx += stride
+    end
+    @inbounds begin
+        sh1[lid] = acc1
+        sh2[lid] = acc2
+    end
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh1[lid] += sh1[lid + 128]; sh2[lid] += sh2[lid + 128]); @synchronize()
+        lid <=  64 && (sh1[lid] += sh1[lid +  64]; sh2[lid] += sh2[lid +  64]); @synchronize()
+        lid <=  32 && (sh1[lid] += sh1[lid +  32]; sh2[lid] += sh2[lid +  32]); @synchronize()
+        lid <=  16 && (sh1[lid] += sh1[lid +  16]; sh2[lid] += sh2[lid +  16]); @synchronize()
+        lid <=   8 && (sh1[lid] += sh1[lid +   8]; sh2[lid] += sh2[lid +   8]); @synchronize()
+        lid <=   4 && (sh1[lid] += sh1[lid +   4]; sh2[lid] += sh2[lid +   4]); @synchronize()
+        lid <=   2 && (sh1[lid] += sh1[lid +   2]; sh2[lid] += sh2[lid +   2]); @synchronize()
+        lid ==   1 && (p1[gid] = sh1[1] + sh1[2]; p2[gid] = sh2[1] + sh2[2])
+    end
+end
+
+@kernel function _pcg_p_upd_k!(P1, P2, P3, @Const(z1), @Const(z2), @Const(z3), β::Float64,
+                               lx1::Int32, ly1::Int32, n1::Int32, lx2::Int32, ly2::Int32, n2::Int32,
+                               lx3::Int32, ly3::Int32, ntot::Int32)
+    idx = Int32(@index(Global, Linear))
+    n12 = n1 + n2
+    @inbounds if idx <= n1
+        i, j, k = _ijk32(idx - Int32(1), lx1, ly1)
+        P1[i,j,k] = β == 0.0 ? z1[idx] : z1[idx] + β * P1[i,j,k]
+    elseif idx <= n12
+        l = idx - n1
+        i, j, k = _ijk32(l - Int32(1), lx2, ly2)
+        P2[i,j,k] = β == 0.0 ? z2[l] : z2[l] + β * P2[i,j,k]
+    elseif idx <= ntot
+        l = idx - n12
+        i, j, k = _ijk32(l - Int32(1), lx3, ly3)
+        P3[i,j,k] = β == 0.0 ? z3[l] : z3[l] + β * P3[i,j,k]
+    end
+end
+
+@kernel function _cast3_f32_k!(B1, B2, B3, @Const(r1), @Const(r2), @Const(r3), n1::Int32, n2::Int32, ntot::Int32)
+    idx = Int32(@index(Global, Linear))
+    n12 = n1 + n2
+    @inbounds if idx <= n1
+        B1[idx] = Float32(r1[idx])
+    elseif idx <= n12
+        l = idx - n1; B2[l] = Float32(r2[l])
+    elseif idx <= ntot
+        l = idx - n12; B3[l] = Float32(r3[l])
+    end
+end
+
+@kernel function _cast3_f64_k!(z1, z2, z3, @Const(B1), @Const(B2), @Const(B3), n1::Int32, n2::Int32, ntot::Int32)
+    idx = Int32(@index(Global, Linear))
+    n12 = n1 + n2
+    @inbounds if idx <= n1
+        z1[idx] = Float64(B1[idx])
+    elseif idx <= n12
+        l = idx - n1; z2[l] = Float64(B2[l])
+    elseif idx <= ntot
+        l = idx - n12; z3[l] = Float64(B3[l])
+    end
+end
+
+# ---------------------------------------------------------------------------
 #  the insulating padding: PCG with the separable preconditioner (implicit.jl: _apply_A!, _precond!, implicit_curl!,
 #  _implicit_curl_fast!, _precond32!).  The flags of the warm start (warm, have2) are the CPU solver's own vectors, so
 #  _pcg_reset! and _pcg_back! of the protocol act on both; x and xprev are copied with the state every cycle (_gpu_cycle!),
@@ -192,7 +531,7 @@ struct GFast{R,R32,M32,V32}
     V::NTuple{9,M32}; W::NTuple{3,M32}; s32::NTuple{3,V32}
     B32::NTuple{3,R32}; T32::NTuple{6,R32}
 end
-struct GPCG{S,R,F}
+struct GPCG{S,R,F,G}
     sep::S
     D::NTuple{3,R}
     s::NTuple{6,Float64}
@@ -202,6 +541,7 @@ struct GPCG{S,R,F}
     x::NTuple{3,R}; r::NTuple{3,R}; z::NTuple{3,R}; b::NTuple{3,R}
     iters::Vector{Int}; warm::Vector{Bool}             # the CPU solver's vectors (shared)
     fast::F
+    red::G
 end
 _d3(backend, t) = ntuple(c -> _dev(backend, t[c]), length(t))
 function GPCG(backend, S::PCGSolver)
@@ -211,7 +551,7 @@ function GPCG(backend, S::PCGSolver)
                _d3(backend, f.s32), _d3(backend, f.B32), _d3(backend, f.T32))
     GPCG(GSep(backend, S.sep), _d3(backend, S.D), S.s, S.dx, S.dy, S.dz, S.tol, S.maxit, _d3(backend, S.P),
          _d3(backend, S.Q), _d3(backend, S.H), _d3(backend, S.x), _d3(backend, S.r), _d3(backend, S.z), _d3(backend, S.b),
-         S.iters, S.warm, fg)
+         S.iters, S.warm, fg, GReduce(backend))
 end
 # the warm-start state between the host solver and the device one
 function _pcg_up!(G::GPCG, S::PCGSolver)
@@ -289,13 +629,17 @@ function _precond32!(z, r, S::GPCG, f::GFast, gs)
     sp = S.sep; a = Float32(sp.a)
     Vx, Ux, Vy, Uy, Vz, Uz, Vxt, Vyt, Vzt = f.V; Uxt, Uyt, Uzt = f.W
     sx, sy, sz = f.s32; BX, BY, BZ = f.B32; T = f.T32
-    BX .= r[1]; BY .= r[2]; BZ .= r[3]
+    n1 = Int32(length(r[1])); n2 = Int32(length(r[2])); ntot = n1 + n2 + Int32(length(r[3]))
+    _launch(gs, _cast3_f32_k!, (Int(ntot),), BX, BY, BZ, r[1], r[2], r[3], n1, n2, ntot)
+    _hsync(gs)
     X = _tx32!(T[1], T[2], BX, BX, Ux, Vy, Vz, gs); Y = _tx32!(T[3], T[4], BY, BY, Vx, Uy, Vz, gs)
     Z = _tx32!(T[5], T[6], BZ, BZ, Vx, Vy, Uz, gs)
-    _launch(gs, _modes!, (length(sx), length(sy), length(sz)), X, Y, Z, sx, sy, sz, a)
+    _launch(gs, _modes!, (length(sx), length(sy), length(sz)), X, Y, Z, sx, sy, sz, a, Float32.(sp.metric))
     _hsync(gs)
-    z[1] .= _tx32!(T[1], T[2], BX, X, Uxt, Vyt, Vzt, gs); z[2] .= _tx32!(T[3], T[4], BY, Y, Vxt, Uyt, Vzt, gs)
-    z[3] .= _tx32!(T[5], T[6], BZ, Z, Vxt, Vyt, Uzt, gs)
+    X2 = _tx32!(T[1], T[2], BX, X, Uxt, Vyt, Vzt, gs); Y2 = _tx32!(T[3], T[4], BY, Y, Vxt, Uyt, Vzt, gs)
+    Z2 = _tx32!(T[5], T[6], BZ, Z, Vxt, Vyt, Uzt, gs)
+    _launch(gs, _cast3_f64_k!, (Int(ntot),), z[1], z[2], z[3], X2, Y2, Z2, n1, n2, ntot)
+    _hsync(gs)
     z
 end
 _precf!(z, r, S, f, gs) = f.f32 ? _precond32!(z, r, S, f, gs) : _precond!(z, r, S, gs)
@@ -308,9 +652,19 @@ end
 function _implicit_curl!(g::GState, S::GPCG, gs)
     f = S.fast
     sp = S.sep
+    weight = sp.metric .^ 2
+    red = S.red
     Nx = size(g.φy, 1) - 1; Ny = size(g.φx, 2) - 1; Nz = size(g.φx, 3) - 1
     Dx, Dy, Dz = S.D
     b = S.b; x = S.x; r = S.r; z = S.z
+    P = S.P; Q = S.Q
+    lx1, ly1 = Int32(size(x[1], 1)), Int32(size(x[1], 2)); n1 = Int32(length(x[1]))
+    lx2, ly2 = Int32(size(x[2], 1)), Int32(size(x[2], 2)); n2 = Int32(length(x[2]))
+    lx3, ly3 = Int32(size(x[3], 1)), Int32(size(x[3], 2)); n3 = Int32(length(x[3]))
+    ntot = n1 + n2 + n3
+    nb = _red_nb(Int(ntot))
+    nd_red = Int(nb) * _RED_BS
+    stride = Int32(nd_red)
     _hsync(gs)
     @views begin
         b[1] .= g.φx[sp.rx...] .- g.θx[sp.rx...]
@@ -320,8 +674,9 @@ function _implicit_curl!(g::GState, S::GPCG, gs)
     @. g.φx = g.θx + (g.φx - g.θx) / Dx
     @. g.φy = g.θy + (g.φy - g.θy) / Dy
     @. g.φz = g.θz + (g.φz - g.θz) / Dz
-    nb = sqrt(_dot3(b, b))
-    nb == 0 && return TDGL._pcg_zero_update!(g, S)
+    _pcg_dot3_k!(gs.backend, _RED_BS)(red.p1, b[1], b[2], b[3], b[1], b[2], b[3], n1, n2, ntot, stride, weight; ndrange=nd_red)
+    nbnorm = sqrt(_red_read1(red, gs, nb))
+    nbnorm == 0 && return TDGL._pcg_zero_update!(g, S)
     if f === nothing
         S.warm[1] || _precond!(x, b, S, gs)
     elseif !S.warm[1]
@@ -335,39 +690,56 @@ function _implicit_curl!(g::GState, S::GPCG, gs)
         f.have2[1] = true
     end
     S.warm[1] = true
-    P = S.P; Q = S.Q
-    rngs = (sp.rx, sp.ry, sp.rz)
-    gather(full, c) = view(full[c], rngs[c]...)
-    for c in 1:3; fill!(P[c], 0.0); view(P[c], rngs[c]...) .= x[c]; end
+    # P outer faces remain permanently zero (initialized zero in GPCG constructor and untouched outside rx/ry/rz)
+    _launch(gs, _pcg_p_upd_k!, (Int(ntot),), P[1], P[2], P[3], x[1], x[2], x[3], 0.0,
+            lx1, ly1, n1, lx2, ly2, n2, lx3, ly3, ntot)
+    _hsync(gs)
     _apply_A!(S, gs, Nx, Ny, Nz)
-    for c in 1:3; r[c] .= b[c] .- gather(Q, c); end
+    _pcg_res_rnorm_k!(gs.backend, _RED_BS)(red.p1, r[1], r[2], r[3], b[1], b[2], b[3], Q[1], Q[2], Q[3],
+                                           lx1, ly1, n1, lx2, ly2, n2, lx3, ly3, ntot, stride, weight; ndrange=nd_red)
+    rn = sqrt(_red_read1(red, gs, nb))
     it = 0
-    if nb > 0 && sqrt(_dot3(r, r)) > S.tol * nb
+    if nbnorm > 0 && rn > S.tol * nbnorm
         f === nothing ? _precond!(z, r, S, gs) : _precf!(z, r, S, f, gs)
-        for c in 1:3; fill!(P[c], 0.0); view(P[c], rngs[c]...) .= z[c]; end
-        f !== nothing && f.f32 && for c in 1:3; copyto!(f.zold[c], z[c]); end
-        rz = _dot3(r, z)
+        _launch(gs, _pcg_p_upd_k!, (Int(ntot),), P[1], P[2], P[3], z[1], z[2], z[3], 0.0,
+                lx1, ly1, n1, lx2, ly2, n2, lx3, ly3, ntot)
+        _hsync(gs)
+        if f !== nothing && f.f32
+            for c in 1:3; copyto!(f.zold[c], z[c]); end
+        end
+        _pcg_dot3_k!(gs.backend, _RED_BS)(red.p1, r[1], r[2], r[3], z[1], z[2], z[3], n1, n2, ntot, stride, weight; ndrange=nd_red)
+        rz = _red_read1(red, gs, nb)
+        tol_bn = S.tol * nbnorm
         while it < S.maxit
             it += 1
             _apply_A!(S, gs, Nx, Ny, Nz)
-            pAp = 0.0
-            for c in 1:3; pAp += dot(gather(P, c), gather(Q, c)); end
+            # Sync #1: pAp across all 3 components without SubArrays
+            _pcg_pAp_k!(gs.backend, _RED_BS)(red.p1, P[1], P[2], P[3], Q[1], Q[2], Q[3],
+                                             lx1, ly1, n1, lx2, ly2, n2, lx3, ly3, ntot, stride, weight; ndrange=nd_red)
+            pAp = _red_read1(red, gs, nb)
             α = rz / pAp
-            for c in 1:3
-                x[c] .+= α .* gather(P, c)
-                r[c] .-= α .* gather(Q, c)
-            end
-            sqrt(_dot3(r, r)) <= S.tol * nb && break
+            # Sync #2: fused x += αP, r -= αQ + ‖r‖²
+            _pcg_xr_rnorm_k!(gs.backend, _RED_BS)(red.p1, x[1], x[2], x[3], r[1], r[2], r[3],
+                                                  P[1], P[2], P[3], Q[1], Q[2], Q[3], α,
+                                                  lx1, ly1, n1, lx2, ly2, n2, lx3, ly3, ntot, stride, weight; ndrange=nd_red)
+            sqrt(_red_read1(red, gs, nb)) <= tol_bn && break
             f === nothing ? _precond!(z, r, S, gs) : _precf!(z, r, S, f, gs)
-            rz2 = _dot3(r, z)
+            # Sync #3: fused (r·z, r·zold) + zold = z (or just r·z for non-f32)
             if f !== nothing && f.f32
-                β = (rz2 - _dot3(r, f.zold)) / rz
-                for c in 1:3; copyto!(f.zold[c], z[c]); end
+                zo = f.zold
+                _pcg_rz_zold_k!(gs.backend, _RED_BS)(red.p1, red.p2, r[1], r[2], r[3], z[1], z[2], z[3],
+                                                     zo[1], zo[2], zo[3], n1, n2, ntot, stride, weight; ndrange=nd_red)
+                rz2, rzold = _red_read2(red, gs, nb)
+                β = (rz2 - rzold) / rz
             else
+                _pcg_dot3_k!(gs.backend, _RED_BS)(red.p1, r[1], r[2], r[3], z[1], z[2], z[3], n1, n2, ntot, stride, weight; ndrange=nd_red)
+                rz2 = _red_read1(red, gs, nb)
                 β = rz2 / rz
             end
             rz = rz2
-            for c in 1:3; gather(P, c) .= z[c] .+ β .* gather(P, c); end
+            _launch(gs, _pcg_p_upd_k!, (Int(ntot),), P[1], P[2], P[3], z[1], z[2], z[3], β,
+                    lx1, ly1, n1, lx2, ly2, n2, lx3, ly3, ntot)
+            _hsync(gs)
         end
     end
     S.iters[1] = it
@@ -493,9 +865,7 @@ end
 end
 
 # ---------------------------------------------------------------------------
-#  the heat model (terms.jl, heat_step! with one material).  The CPU code updates θ in place in lexicographic order (a node
-#  reads the new θ of i−1, j−1, k−1 and the old one of i+1, j+1, k+1, as release 1.2 does); the same order on a device is a
-#  sweep over the planes i + j + k = s, each plane one launch, every node of a plane independent of the others: the bits.
+#  Conservative explicit diffusion reads the previous temperature on every link.
 #  hf.diag (means of the sources; read by nothing) is not computed on the device.
 # ---------------------------------------------------------------------------
 @kernel function _tfx_k!(T, x1::Int, x2::Int, y1::Int, z1::Int)
@@ -510,16 +880,16 @@ end
     a, b = @index(Global, NTuple); i = x1 - 1 + a; j = y1 - 1 + b
     @inbounds begin; T[i, j, z1] = T[i, j, z1+1]; T[i, j, z2+1] = T[i, j, z2]; end
 end
-@kernel function _heat_plane_k!(T, G, F, Γ, γk, @Const(f), @Const(θx), @Const(θy), @Const(θz), @Const(φx), @Const(φy), @Const(φz),
-                                s::Int, x1::Int, y1::Int, z1::Int, z2::Int, lo::Int, hi::Int, dx2::Float64, dy2::Float64,
+@kernel function _heat_k!(T, @Const(R), G, F, Γ, γk, @Const(f), @Const(θx), @Const(θy), @Const(θz), @Const(φx), @Const(φy), @Const(φz),
+                                x1::Int, y1::Int, z1::Int, z2::Int, lo::Int, hi::Int, dx2::Float64, dy2::Float64,
                                 dz2::Float64, dt::Float64, invdt2::Float64, cx::Float64, cy::Float64, cz::Float64, DT::Float64,
                                 η::Float64, σn::Float64, γb::Float64, θb::Float64, den::Float64, cap::Float64, joule::Bool,
                                 ::Val{N}, qj) where N
-    a, b = @index(Global, NTuple); i = x1 + a; j = y1 + b; k = s - i - j
-    @inbounds if z1 + 1 <= k <= z2
-        q = T[i,j,k]
-        lap = (T[i+1,j,k] - 2q + T[i-1,j,k]) / dx2 + (T[i,j+1,k] - 2q + T[i,j-1,k]) / dy2 +
-              (T[i,j,k+1] - 2q + T[i,j,k-1]) / dz2
+    a, b, e = @index(Global, NTuple); i = x1 + a; j = y1 + b; k = z1 + e
+    @inbounds begin
+        q = R[i,j,k]
+        lap = (R[i+1,j,k] - 2q + R[i-1,j,k]) / dx2 + (R[i,j+1,k] - 2q + R[i,j-1,k]) / dy2 +
+              (R[i,j,k+1] - 2q + R[i,j,k-1]) / dz2
         dentro = lo < i < hi
         src = 0.0
         if dentro
@@ -568,23 +938,32 @@ end
     end
     q
 end
-_qj(gs) = gs.qp === nothing ? nothing :
-          gs.qp isa GQP ? (δ=gs.qp.δ, c=gs.qp.σn * gs.qp.s[1] * gs.qp.s[2], G=gs.qp.G) :
-          (pot=gs.qp.μ, s=gs.qp.s, σn=gs.qp.σn, Gm=gs.qp.Gm)
-# _heat_step_mat!: the node's Γ, γ̃ and σn; one D_T: the in-place sweep (planes), D_T per material: the neighbours of the step
-# before (Jacobi, as the CPU code), one launch, the harmonic mean of D_T on each link
+@inline function _qpjoule(q::NamedTuple{(:δ,:cx,:cy,:cz,:λ,:σ,:splitprod,:j0,:k0)}, i,j,k,dx2,dy2,dz2)
+    TDGL._regional_qp_power(q.δ,q.cx,q.cy,q.cz,q.λ,q.σ,q.splitprod,q.j0,q.k0,i,j,k,dx2,dy2,dz2)
+end
+function _qj(gs)
+    q = gs.qp
+    q === nothing && return nothing
+    if q isa GQP
+        v = q.var
+        v === nothing && return (δ=q.δ, c=q.σn * prod(q.s), G=q.G)
+        return (;q.δ,v.cx,v.cy,v.cz,v.λ,v.σ,splitprod=prod(q.s),q.j0,q.k0)
+    end
+    (pot=q.μ,s=q.s,σn=q.σn,Gm=q.Gm)
+end
+# Per-material diffusivities use the harmonic mean on the link.
 @inline _hm(a, b) = a == b ? a : 2a * b / (a + b)
-@kernel function _heat_mat_k!(T, @Const(R), G, F, @Const(idx), Γt, γt, @Const(σt), @Const(DT), uni::Bool, DTu::Float64,
+@kernel function _heat_mat_k!(T, @Const(R), G, F, @Const(idx), Γt, γt, @Const(σt), @Const(DT), uni::Bool, DTu::Float64, D, σref::Float64,
                               @Const(f), @Const(θx), @Const(θy), @Const(θz), @Const(φx), @Const(φy), @Const(φz),
-                              s::Int, plane::Bool, x1::Int, y1::Int, z1::Int, z2::Int, lo::Int, hi::Int, dx2::Float64,
+                              x1::Int, y1::Int, z1::Int, z2::Int, lo::Int, hi::Int, dx2::Float64,
                               dy2::Float64, dz2::Float64, dt::Float64, invdt2::Float64, cx::Float64, cy::Float64, cz::Float64,
                               η::Float64, γb::Float64, θb::Float64, den::Float64, cap::Float64, joule::Bool, ::Val{N}, qj) where N
-    a, b, e = @index(Global, NTuple); i = x1 + a; j = y1 + b; k = plane ? s - i - j : z1 + e
-    @inbounds if z1 + 1 <= k <= z2
+    a, b, e = @index(Global, NTuple); i = x1 + a; j = y1 + b; k = z1 + e
+    @inbounds begin
         q = R[i,j,k]
         flux = if uni
-            DTu * ((T[i+1,j,k] - 2q + T[i-1,j,k]) / dx2 + (T[i,j+1,k] - 2q + T[i,j-1,k]) / dy2 +
-                   (T[i,j,k+1] - 2q + T[i,j,k-1]) / dz2)
+            DTu * ((R[i+1,j,k] - 2q + R[i-1,j,k]) / dx2 + (R[i,j+1,k] - 2q + R[i,j-1,k]) / dy2 +
+                   (R[i,j,k+1] - 2q + R[i,j,k-1]) / dz2)
         else
             d0 = DT[idx[i,j,k]]
             (_hm(d0, DT[idx[i+1,j,k]]) * (R[i+1,j,k] - q) + _hm(d0, DT[idx[i-1,j,k]]) * (R[i-1,j,k] - q)) / dx2 +
@@ -600,15 +979,12 @@ _qj(gs) = gs.qp === nothing ? nothing :
             end
         end
         if joule
-            e2 = 0.0
+            power = 0.0
             if dentro && f[i,j,k] > 0
-                ex = 0.5 * (abs2(θx[i-1,j,k] - φx[i-1,j,k]) + abs2(θx[i,j,k] - φx[i,j,k])) * cx
-                ey = 0.5 * (abs2(θy[i,j-1,k] - φy[i,j-1,k]) + abs2(θy[i,j,k] - φy[i,j,k])) * cy
-                ez = 0.5 * (abs2(θz[i,j,k-1] - φz[i,j,k-1]) + abs2(θz[i,j,k] - φz[i,j,k])) * cz
-                e2 = ex + ey + ez
+                _, power = TDGL._regional_electric(θx,θy,θz,φx,φy,φz,D,i,j,k,cx,cy,cz,σref,σt[m])
             end
             qq = (qj !== nothing && dentro && f[i,j,k] > 0) ? _qpjoule(qj, i, j, k, dx2, dy2, dz2) : 0.0
-            acc = q + dt * (flux + η * ((src + σt[m] * e2) + qq))
+            acc = q + dt * (flux + η * ((src + power) + qq))
         else
             acc = q + dt * (flux + η * src)
         end
@@ -617,26 +993,27 @@ _qj(gs) = gs.qp === nothing ? nothing :
         T[i,j,k] = θn
     end
 end
-function _heat_step_mat!(g::GState{N}, gs) where N
-    st = gs.st; hf = st.heat; hp = hf.h; T = gs.θ; gr = st.grid; dt = st.dt; M = gs.mat; mt = st.mt
-    (; x1, x2, y1, y2, z1, z2, dx, dy, dz) = gr
+function _temperature_input!(gs)
+    T = gs.θ
+    (; x1,x2,y1,y2,z1,z2) = gs.st.grid
     _launch(gs, _tfx_k!, (y2 - y1 + 2, z2 - z1 + 2), T, x1, x2, y1, z1)
     _launch(gs, _tfy_k!, (x2 - x1 + 2, z2 - z1 + 2), T, x1, y1, y2, z1)
     _launch(gs, _tfz_k!, (x2 - x1 + 2, y2 - y1 + 2), T, x1, y1, z1, z2)
+    _hsync(gs)
+    copyto!(gs.previous_temperature,T)
+end
+
+function _heat_step_mat!(g::GState{N}, gs) where N
+    st = gs.st; hf = st.heat; hp = hf.h; T = gs.θ; gr = st.grid; dt = st.dt; M = gs.mat; mt = st.mt
+    (; x1, x2, y1, y2, z1, z2, dx, dy, dz) = gr
+    R = _temperature_input!(gs)
     invdt2 = 1 / (dt * dt); dx2 = dx^2; dy2 = dy^2; dz2 = dz^2
     uni = all(==(hp.D_T), mt.DT)
     m = hp.margin; lo = x1 + m; hi = x2 + 1 - m
-    args(R, s, plane) = (T, R, g.G, g.F, M.idx, M.Γ, M.γk, M.σn, M.DT, uni, hp.D_T, gs.f, g.θx, g.θy, g.θz, g.φx, g.φy, g.φz,
-                         s, plane, x1, y1, z1, z2, lo, hi, dx2, dy2, dz2, dt, invdt2, invdt2 / dx2, invdt2 / dy2, invdt2 / dz2,
+    D = st.D === nothing ? nothing : (gs.sep isa GPCG ? gs.sep.D : gs.D)
+    _launch(gs, _heat_mat_k!, (x2-x1, y2-y1, z2-z1), T, R, g.G, g.F, M.idx, M.Γ, M.γk, M.σn, M.DT, uni, hp.D_T, D, st.model.σn, gs.f, g.θx, g.θy, g.θz, g.φx, g.φy, g.φz,
+                         x1, y1, z1, z2, lo, hi, dx2, dy2, dz2, dt, invdt2, invdt2 / dx2, invdt2 / dy2, invdt2 / dz2,
                          hp.eta, hp.gamma_bath, hf.T, 1 + dt * hp.gamma_bath, hp.cap, hp.joule, Val(N), _qj(gs))
-    if uni
-        for s in (x1 + y1 + z1 + 3):(x2 + y2 + z2)
-            _launch(gs, _heat_mat_k!, (x2 - x1, y2 - y1, 1), args(T, s, true)...)
-        end
-    else
-        R = copy(T)
-        _launch(gs, _heat_mat_k!, (x2 - x1, y2 - y1, z2 - z1), args(R, 0, false)...)
-    end
     g
 end
 
@@ -644,17 +1021,13 @@ function _heat_step!(g::GState{N}, gs) where N
     gs.mat === nothing || return _heat_step_mat!(g, gs)
     st = gs.st; hf = st.heat; hp = hf.h; T = gs.θ; gr = st.grid; dt = st.dt
     (; x1, x2, y1, y2, z1, z2, dx, dy, dz) = gr
-    _launch(gs, _tfx_k!, (y2 - y1 + 2, z2 - z1 + 2), T, x1, x2, y1, z1)
-    _launch(gs, _tfy_k!, (x2 - x1 + 2, z2 - z1 + 2), T, x1, y1, y2, z1)
-    _launch(gs, _tfz_k!, (x2 - x1 + 2, y2 - y1 + 2), T, x1, y1, z1, z2)
+    R = _temperature_input!(gs)
     invdt2 = 1 / (dt * dt); dx2 = dx^2; dy2 = dy^2; dz2 = dz^2
     Γ = ntuple(µ -> st.model.bands[µ].Γ, N); γk = ntuple(µ -> st.model.bands[µ].γkwt, N)
     m = hp.margin; lo = x1 + m; hi = x2 + 1 - m
-    for s in (x1 + y1 + z1 + 3):(x2 + y2 + z2)
-        _launch(gs, _heat_plane_k!, (x2 - x1, y2 - y1), T, g.G, g.F, Γ, γk, gs.f, g.θx, g.θy, g.θz, g.φx, g.φy, g.φz,
-                s, x1, y1, z1, z2, lo, hi, dx2, dy2, dz2, dt, invdt2, invdt2 / dx2, invdt2 / dy2, invdt2 / dz2, hp.D_T,
+    _launch(gs, _heat_k!, (x2-x1, y2-y1, z2-z1), T, R, g.G, g.F, Γ, γk, gs.f, g.θx, g.θy, g.θz, g.φx, g.φy, g.φz,
+                x1, y1, z1, z2, lo, hi, dx2, dy2, dz2, dt, invdt2, invdt2 / dx2, invdt2 / dy2, invdt2 / dz2, hp.D_T,
                 hp.eta, st.model.σn, hp.gamma_bath, hf.T, 1 + dt * hp.gamma_bath, hp.cap, hp.joule, Val(N), _qj(gs))
-    end
     g
 end
 
@@ -971,12 +1344,13 @@ end
 # _qp_cg! (a sculpted sample: the links to the vacuum cut): conjugate gradients preconditioned by the separable solve.  The
 # weighted dot products are reductions on the device (another order of additions than the CPU loop): the solution to the
 # tolerance of the solve (1e-10), not to the bit.
-struct GQPCG{B,R}
+struct GQPCG{B,R,G}
     cond::B; wt::R; r::R; z::R; p::R; q::R; x::R
     tol::Float64; maxit::Int; iters::Vector{Int}
+    red::G
 end
 GQPCG(backend, ps) = GQPCG(_dev(backend, Array{Bool}(ps.cond)), _dev(backend, ps.wt), _dev(backend, ps.r), _dev(backend, ps.z),
-                           _dev(backend, ps.p), _dev(backend, ps.q), _dev(backend, ps.x), ps.tol, ps.maxit, ps.iters)
+                           _dev(backend, ps.p), _dev(backend, ps.q), _dev(backend, ps.x), ps.tol, ps.maxit, ps.iters, GReduce(backend))
 @kernel function _qapply_k!(y, @Const(x), @Const(c), ax::Float64, ay::Float64, az::Float64, λ::Float64, n1::Int, n2::Int, n3::Int)
     i, j, k = @index(Global, NTuple)
     @inbounds if !c[i,j,k]
@@ -1014,28 +1388,89 @@ end
     I = @index(Global, Linear)
     @inbounds c[I] || (S[I] = 0.0)
 end
-_wdotg(a, b, w) = sum(w .* a .* b)
+@kernel function _wdot_k!(p1, @Const(a), @Const(b), @Const(w), ntot::Int32, stride::Int32)
+    lid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    sh = @localmem Float64 (256,)
+    acc = 0.0
+    idx = Int32((gid - 1) * 256 + lid)
+    @inbounds while idx <= ntot
+        acc += w[idx] * a[idx] * b[idx]
+        idx += stride
+    end
+    @inbounds sh[lid] = acc
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh[lid] += sh[lid + 128]); @synchronize()
+        lid <=  64 && (sh[lid] += sh[lid +  64]); @synchronize()
+        lid <=  32 && (sh[lid] += sh[lid +  32]); @synchronize()
+        lid <=  16 && (sh[lid] += sh[lid +  16]); @synchronize()
+        lid <=   8 && (sh[lid] += sh[lid +   8]); @synchronize()
+        lid <=   4 && (sh[lid] += sh[lid +   4]); @synchronize()
+        lid <=   2 && (sh[lid] += sh[lid +   2]); @synchronize()
+        lid ==   1 && (p1[gid] = sh[1] + sh[2])
+    end
+end
+@kernel function _qp_xr_rnorm_k!(p1, x, r, @Const(p), @Const(q), @Const(w), α::Float64, ntot::Int32, stride::Int32)
+    lid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    sh = @localmem Float64 (256,)
+    acc = 0.0
+    idx = Int32((gid - 1) * 256 + lid)
+    @inbounds while idx <= ntot
+        x[idx] += α * p[idx]
+        rn = r[idx] - α * q[idx]
+        r[idx] = rn
+        acc += w[idx] * rn * rn
+        idx += stride
+    end
+    @inbounds sh[lid] = acc
+    @synchronize()
+    @inbounds begin
+        lid <= 128 && (sh[lid] += sh[lid + 128]); @synchronize()
+        lid <=  64 && (sh[lid] += sh[lid +  64]); @synchronize()
+        lid <=  32 && (sh[lid] += sh[lid +  32]); @synchronize()
+        lid <=  16 && (sh[lid] += sh[lid +  16]); @synchronize()
+        lid <=   8 && (sh[lid] += sh[lid +   8]); @synchronize()
+        lid <=   4 && (sh[lid] += sh[lid +   4]); @synchronize()
+        lid <=   2 && (sh[lid] += sh[lid +   2]); @synchronize()
+        lid ==   1 && (p1[gid] = sh[1] + sh[2])
+    end
+end
+function _wdot_red!(red::GReduce, gs, a, b, w)
+    ntot = Int32(length(a)); nb = _red_nb(Int(ntot)); nd = Int(nb) * _RED_BS
+    _wdot_k!(gs.backend, _RED_BS)(red.p1, a, b, w, ntot, Int32(nd); ndrange=nd)
+    _red_read1(red, gs, nb)
+end
+function _qp_xr_rnorm!(red::GReduce, gs, x, r, p, q, w, α::Float64)
+    ntot = Int32(length(x)); nb = _red_nb(Int(ntot)); nd = Int(nb) * _RED_BS
+    _qp_xr_rnorm_k!(gs.backend, _RED_BS)(red.p1, x, r, p, q, w, α, ntot, Int32(nd); ndrange=nd)
+    _red_read1(red, gs, nb)
+end
 function _qp_cg_dev!(S, ps::GQPCG, σn, λ, hx, hy, hz, sep!, gs)
-    r, z, p, q, x, w, c = ps.r, ps.z, ps.p, ps.q, ps.x, ps.wt, ps.cond
+    r, z, p, q, x, w, c, red = ps.r, ps.z, ps.p, ps.q, ps.x, ps.wt, ps.cond, ps.red
     n1, n2, n3 = size(S); ax = σn / hx^2; ay = σn / hy^2; az = σn / hz^2
     A!(y, v) = (_launch(gs, _qapply_k!, (n1, n2, n3), y, v, c, ax, ay, az, λ, n1, n2, n3); _hsync(gs); y)
     _launch(gs, _qmask_k!, (length(S),), S, c); _hsync(gs)
     @. r = -S
-    bn = sqrt(_wdotg(r, r, w)); bn == 0 && (fill!(S, 0.0); ps.iters[1] = 0; return S)
+    bn = sqrt(_wdot_red!(red, gs, r, r, w)); bn == 0 && (fill!(S, 0.0); ps.iters[1] = 0; return S)
     prec!(zz, rr) = (sep!(zz, rr); _launch(gs, _qproj_k!, (length(zz),), zz, c); _hsync(gs); zz)
     prec!(z, r)
     copyto!(x, z)
     A!(q, x); @. r = r - q
     prec!(z, r); copyto!(p, z)
-    rz = _wdotg(r, z, w); it = 0
-    while sqrt(_wdotg(r, r, w)) > ps.tol * bn && it < ps.maxit
+    rz = _wdot_red!(red, gs, r, z, w); it = 0
+    rn = sqrt(_wdot_red!(red, gs, r, r, w))
+    tol_bn = ps.tol * bn
+    while rn > tol_bn && it < ps.maxit
         A!(q, p)
-        α = rz / _wdotg(p, q, w)
-        @. x += α * p; @. r -= α * q
-        prec!(z, r)
-        rz2 = _wdotg(r, z, w); β = rz2 / rz; rz = rz2
-        @. p = z + β * p
+        α = rz / _wdot_red!(red, gs, p, q, w)
+        rn = sqrt(_qp_xr_rnorm!(red, gs, x, r, p, q, w, α))
         it += 1
+        rn <= tol_bn && break
+        prec!(z, r)
+        rz2 = _wdot_red!(red, gs, r, z, w); β = rz2 / rz; rz = rz2
+        @. p = z + β * p
     end
     ps.iters[1] = it
     copyto!(S, x)
@@ -1054,14 +1489,15 @@ end
     end
 end
 # QPVar on the device and _qp_cg_var! (the weighted dots as reductions: to the tolerance of the solve)
-struct GQPVar{I,R}
-    typ::I; cx::R; cy::R; cz::R; λ::R
+struct GQPVar{I,R,G}
+    typ::I; cx::R; cy::R; cz::R; λ::R; σ::R
     wt::R; r::R; z::R; p::R; q::R; x::R
     tol::Float64; maxit::Int; iters::Vector{Int}
+    red::G
 end
-GQPVar(backend, v, ps) = GQPVar(_dev(backend, v.typ), _dev(backend, v.cx), _dev(backend, v.cy), _dev(backend, v.cz), _dev(backend, v.λ),
+GQPVar(backend, v, ps) = GQPVar(_dev(backend, v.typ), _dev(backend, v.cx), _dev(backend, v.cy), _dev(backend, v.cz), _dev(backend, v.λ), _dev(backend, v.σ),
                                 _dev(backend, ps.wt), _dev(backend, ps.r), _dev(backend, ps.z), _dev(backend, ps.p), _dev(backend, ps.q),
-                                _dev(backend, ps.x), ps.tol, ps.maxit, ps.iters)
+                                _dev(backend, ps.x), ps.tol, ps.maxit, ps.iters, GReduce(backend))
 @inline _nbv(t, x, c, a, ii, jj, kk) = @inbounds t[ii,jj,kk] == 1 ? c * (a - x[ii,jj,kk]) : t[ii,jj,kk] == 2 ? c * a : 0.0
 @kernel function _qapply_var_k!(y, @Const(x), @Const(t), @Const(cx), @Const(cy), @Const(cz), @Const(λ), d::Float64,
                                 n1::Int, n2::Int, n3::Int)
@@ -1102,25 +1538,28 @@ end
     @inbounds t[I] == 1 || (S[I] = 0.0)
 end
 function _qp_cg_var_dev!(S, v::GQPVar, d, sep!, gs)
-    r, z, p, q, x, w, t = v.r, v.z, v.p, v.q, v.x, v.wt, v.typ
+    r, z, p, q, x, w, t, red = v.r, v.z, v.p, v.q, v.x, v.wt, v.typ, v.red
     n1, n2, n3 = size(S)
     A!(y, u) = (_launch(gs, _qapply_var_k!, (n1, n2, n3), y, u, t, v.cx, v.cy, v.cz, v.λ, d, n1, n2, n3); _hsync(gs); y)
     _launch(gs, _vmask_k!, (length(S),), S, t); _hsync(gs)
     @. r = -S
-    bn = sqrt(_wdotg(r, r, w)); bn == 0 && (fill!(S, 0.0); v.iters[1] = 0; return S)
+    bn = sqrt(_wdot_red!(red, gs, r, r, w)); bn == 0 && (fill!(S, 0.0); v.iters[1] = 0; return S)
     prec!(zz, rr) = (sep!(zz, rr); _launch(gs, _vproj_k!, (length(zz),), zz, t); _hsync(gs); zz)
     prec!(z, r); copyto!(x, z)
     A!(q, x); @. r = r - q
     prec!(z, r); copyto!(p, z)
-    rz = _wdotg(r, z, w); it = 0
-    while sqrt(_wdotg(r, r, w)) > v.tol * bn && it < v.maxit
+    rz = _wdot_red!(red, gs, r, z, w); it = 0
+    rn = sqrt(_wdot_red!(red, gs, r, r, w))
+    tol_bn = v.tol * bn
+    while rn > tol_bn && it < v.maxit
         A!(q, p)
-        α = rz / _wdotg(p, q, w)
-        @. x += α * p; @. r -= α * q
-        prec!(z, r)
-        rz2 = _wdotg(r, z, w); β = rz2 / rz; rz = rz2
-        @. p = z + β * p
+        α = rz / _wdot_red!(red, gs, p, q, w)
+        rn = sqrt(_qp_xr_rnorm!(red, gs, x, r, p, q, w, α))
         it += 1
+        rn <= tol_bn && break
+        prec!(z, r)
+        rz2 = _wdot_red!(red, gs, r, z, w); β = rz2 / rz; rz = rz2
+        @. p = z + β * p
     end
     v.iters[1] = it
     copyto!(S, x)
@@ -1210,7 +1649,7 @@ struct GOpen{R}
     h::NTuple{3,Array{Float64,3}}            # host buffers of h for the recomputation
 end
 GOpen(backend, ob) = GOpen(ob, map(x -> _dev(backend, x), ob.old), map(x -> _dev(backend, x), ob.new),
-                           (zeros(0, 0, 0), zeros(0, 0, 0), zeros(0, 0, 0)))
+                           map(similar, ob.old))
 function _open_up!(gs)
     o = gs.open
     for c in 1:3; copyto!(o.old[c], o.ob.old[c]); copyto!(o.new[c], o.ob.new[c]); end
@@ -1239,7 +1678,8 @@ function _open_update!(g::GState, gs, HJ::Float64)
     if ob.count >= ob.every || first
         for c in 1:3; copyto!(ob.old[c], ob.new[c]); end
         KA.synchronize(gs.backend)
-        hx, hy, hz = Array(g.hx), Array(g.hy), Array(g.hz)
+        hx, hy, hz = o.h
+        copyto!(hx, g.hx); copyto!(hy, g.hy); copyto!(hz, g.hz)
         _delta_current_h!(ob, hx, hy, hz, gr, gs.st.model.κ^2, HJ)
         TDGL._convolve!(ob)
         TDGL._face_field!(ob.new, ob, gr)
@@ -1277,6 +1717,7 @@ struct GPUStepper{N,B,C,R,S,DD,BF,VA,MA,TH,NZ,QP,OB}
     W::C; W2::C                            # stage buffers (W2 empty without RKL)
     L::NTuple{6,C}                         # substep links and their rotation
     Ω::R                                   # rotating frame: the rate of the band being stepped
+    cross::Vector{C}
     Ωs::R                                  # with noise: the copy for its low-pass
     Rl::NTuple{3,R}                        # rotating frame: the phase rate of each link over a step
     sep::S                                 # GSep, GPCG (insulating padding) or nothing (explicit field step)
@@ -1285,6 +1726,7 @@ struct GPUStepper{N,B,C,R,S,DD,BF,VA,MA,TH,NZ,QP,OB}
     vac::VA                                # a sculpted sample: its vacuum nodes (Bool), or nothing
     mat::MA                                # materials per region (GMat), or nothing
     θ::TH                                  # the heat model: the temperature field on the device, or nothing
+    previous_temperature::TH               # stencil input, allocated once with heat
     nz::NZ                                 # thermal noise: host and device buffers of the draws, or nothing
     qp::QP                                 # two normal fluids (GQP), or nothing
     open::OB                               # the open boundary (GOpen), or nothing
@@ -1312,7 +1754,7 @@ function GPUStepper(st::Stepper{N}, backend) where N
     GPUStepper{N,typeof(backend),typeof(_dev(backend, ws.W)),typeof(_dev(backend, mk.f)),typeof(sep),typeof(D),typeof(bar),typeof(vac),typeof(mat),typeof(θ),typeof(nz),typeof(qp),typeof(ob)}(
         st, backend, _dev(backend, mk.f), _dev(backend, mk.τx), _dev(backend, mk.τy), _dev(backend, mk.τz),
         _dev(backend, ws.W), _dev(backend, ws.W2), ntuple(q -> _dev(backend, ws.L[q]), 6),
-        _dev(backend, ws.Ω), _dev(backend, ws.Ωs), ntuple(q -> _dev(backend, ws.R[q]), 3), sep, D, bar, vac, mat, θ, nz, qp, ob)
+        _dev(backend, ws.Ω), map(a -> _dev(backend, a), ws.cross), _dev(backend, ws.Ωs), ntuple(q -> _dev(backend, ws.R[q]), 3), sep, D, bar, vac, mat, θ, isnothing(θ) ? nothing : similar(θ), nz, qp, ob)
 end
 
 # a kernel over ndrange on the backend of gs; the CPU backend runs its kernels in order, the host operations (BLAS,
@@ -1394,7 +1836,7 @@ end
         end
     end
 end
-function _band_pass!(D, S, g::GState{N}, µ::Int, Vx, Vy, Vz, cf::BandCoef, gs, dr=nothing) where N
+function _band_pass!(D, S, g::GState{N}, µ::Int, Vx, Vy, Vz, cf::BandCoef, gs, dr=nothing, G=g.G) where N
     gr = gs.st.grid
     nd = (gr.x2 - gr.x1, gr.y2 - gr.y1, gr.z2 - gr.z1)
     if gs.mat !== nothing
@@ -1402,18 +1844,18 @@ function _band_pass!(D, S, g::GState{N}, µ::Int, Vx, Vy, Vz, cf::BandCoef, gs, 
         T = cf === gs.st.bcs[µ] ? M.stage[µ] : M.full[µ]      # the divided tables with the stage coefficients, as _band_pass!
         ρx, ρy, ρz = M.ρ[µ]
         if gs.vac === nothing
-            _launch(gs, _band_mat_kernel!, nd, D, S, g.G, µ, Vx, Vy, Vz, M.idx, T, ρx, ρy, ρz, gs.f, gs.st.hard,
+            _launch(gs, _band_mat_kernel!, nd, D, S, G, µ, Vx, Vy, Vz, M.idx, T, ρx, ρy, ρz, gs.f, gs.st.hard,
                     gr.x1, gr.y1, gr.z1, Val(N), M.a[µ], gs.θ, gs.st.noise !== nothing)
         else
-            _launch(gs, _band_matvac_kernel!, nd, D, S, g.G, µ, Vx, Vy, Vz, M.idx, T, ρx, ρy, ρz, gs.f, gs.st.hard, gs.vac,
+            _launch(gs, _band_matvac_kernel!, nd, D, S, G, µ, Vx, Vy, Vz, M.idx, T, ρx, ρy, ρz, gs.f, gs.st.hard, gs.vac,
                     gr.x1, gr.y1, gr.z1, Val(N), M.a[µ], gs.θ, gs.st.noise !== nothing)
         end
         _launch(gs, _zero_at_k!, (length(M.abs[µ]),), D, M.abs[µ])
     elseif gs.vac === nothing
-        _launch(gs, _band_kernel!, nd, D, S, g.G, µ, Vx, Vy, Vz, cf, gs.f, gs.st.hard, gr.x1, gr.y1, gr.z1,
+        _launch(gs, _band_kernel!, nd, D, S, G, µ, Vx, Vy, Vz, cf, gs.f, gs.st.hard, gr.x1, gr.y1, gr.z1,
                 gs.st.model.bands[µ].a, gs.θ, dr, gs.st.noise !== nothing)
     else
-        _launch(gs, _band_vac_kernel!, nd, D, S, g.G, µ, Vx, Vy, Vz, cf, gs.f, gs.st.hard, gs.vac, gs.τx, gs.τy, gs.τz,
+        _launch(gs, _band_vac_kernel!, nd, D, S, G, µ, Vx, Vy, Vz, cf, gs.f, gs.st.hard, gs.vac, gs.τx, gs.τy, gs.τz,
                 gr.x1, gr.y1, gr.z1, gs.st.noise !== nothing)
     end
     D
@@ -1575,7 +2017,8 @@ function _frame_rate_smooth!(Ω, C, Y, h::Float64, dt::Float64, gs, passes::Int)
     Ω
 end
 function _frame_rate!(Ω, C, Y, h::Float64, dt::Float64, gs)
-    gs.st.noise === nothing || return _frame_rate_smooth!(Ω, C, Y, h, dt, gs, 2)
+    p = TDGL._frame_passes(gs.st)
+    p > 0 && return _frame_rate_smooth!(Ω, C, Y, h, dt, gs, p)
     (; x1, x2, y1, y2, z1, z2) = gs.st.grid
     _launch(gs, _frate_k!, (x2 - x1, y2 - y1, z2 - z1), Ω, C, Y, h, _ROT_MAXDT / dt, x1, y1, z1)
     _launch(gs, _fx_k!, (y2 - y1, z2 - z1), Ω, x1, x2, y1, z1)
@@ -1731,7 +2174,9 @@ function _band_rkl!(g::GState{N}, gs::GPUStepper{N}, µ::Int, ns::Int) where N
             rot && _frame_rate!(Ω, C, Sp, h, st.dt, gs)
             _launch(gs, _skturn_k!, nd, C, C, Qθ, κ1 - ν1, gr.x1, gr.y1, gr.z1)
         else
-            _band_pass!(C, B, g, µ, Lx, Ly, Lz, cf, gs, dr)
+            τ = j == 1 ? 0.0 : st.dt * (kc === nothing ? (j-1)*j/(ns*(ns+1)) : kc.c[j-1])
+            G = TDGL._frame_sources!(gs.cross, g.G, µ, Ω, τ)
+            _band_pass!(C, B, g, µ, Lx, Ly, Lz, cf, gs, dr, G)
             rot && (j == 1 ? _frame_rate!(Ω, C, B, h, st.dt, gs) : _frame_term!(C, B, Ω, h, gs))
         end
         if rot && j == 1 && st.extrap && ns > 1
@@ -1778,7 +2223,8 @@ function _band_substeps!(g::GState{N}, gs::GPUStepper{N}, µ::Int, n::Int) where
     rot = st.rotframe; Ω = gs.Ω; h = st.dt / n
     for m in 1:n
         dst = iseven(n - m) ? F : W
-        _band_pass!(dst, src, g, µ, Lx, Ly, Lz, cf, gs, dr)
+        G = TDGL._frame_sources!(gs.cross, g.G, µ, Ω, (m-1)*h)
+        _band_pass!(dst, src, g, µ, Lx, Ly, Lz, cf, gs, dr, G)
         rot && (m == 1 ? _frame_rate!(Ω, dst, src, h, st.dt, gs) : _frame_term!(dst, src, Ω, h, gs))
         if m < n
             if st.extrap
@@ -2042,10 +2488,11 @@ function gpu_step!(g::GState{N}, gs::GPUStepper{N}; H::Float64, HJ::Float64) whe
     sk = gs.nz !== nothing && !isempty(gs.st.ws.Qξ)        # noise on a KWT band with RKC stages: the draws before the bands
     sk && _noise_draw!(g, gs)
     _update_bands!(g, gs)
+    # Same intrinsic F − G and previously computed potentials as the CPU step.
+    gs.θ === nothing || _heat_step!(g, gs)
     gs.qp === nothing || (gs.qp isa GQP ? _qp_turn!(g, gs) : _qpN_turn!(g, gs))
     gs.nz === nothing || (sk ? _noise_apply!(g, gs) : _noise_kick!(g, gs))
     _supercurrent!(g, gs)
-    gs.θ === nothing || _heat_step!(g, gs)
     _field_increment!(g, gs)
     gs.nz !== nothing && gs.st.noise.field && _field_kick!(g, gs)
     if gs.sep !== nothing
@@ -2124,8 +2571,20 @@ function _gpu_cycle!(backend, s::State, st::Stepper, n::Int; H::Float64, HJ::Flo
         _CPU_CYCLES[] += 1; _CPU_STEPS[] += n
         return s
     end
-    _DEV[] === nothing || _DEV[][1] !== s || size(_DEV[][2].G[1]) != size(s.G[1]) ? (_DEV[] = (s, device_state(backend, s))) :
-                                                                                  device_state!(_DEV[][2], s)
+    if _DEV[] === nothing || _DEV[][1] !== s || size(_DEV[][2].G[1]) != size(s.G[1])
+        g = device_state(backend, s)
+        if backend isa KA.CPU
+            # JLD2 stores link angles. POCL and host cis can differ by an ulp.
+            # Seed both time levels with the same kernel used by subsequent steps.
+            (; Nx, Ny, Nz) = st.grid
+            _launch(gs, _u3_k!, (Nx, Ny, Nz), g.Vx, g.Vy, g.Vz, g.θx, g.θy, g.θz)
+            _links!(g, gs)
+            _hsync(gs)
+        end
+        _DEV[] = (s, g)
+    else
+        device_state!(_DEV[][2], s)
+    end
     g = _DEV[][2]
     gs.sep isa GPCG && _pcg_up!(gs.sep, st.imp)
     gs.θ === nothing || copyto!(gs.θ, st.heat.θ)          # the protocol reads θ (the cut 'T') and the checkpoints hold it

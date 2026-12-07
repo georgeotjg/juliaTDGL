@@ -1,0 +1,62 @@
+<!-- file: performance.html | nav: Performance | title: Performance | sections: cost|What a run costs;accuracy|Cost in accuracy;campaigns|Campaigns;gpu|GPU -->
+<h1>Performance</h1>
+<p class="lead">Archived release-2.0 measurements on one laptop core. Accelerator measurements below identify their device and workload.</p>
+
+<h2 id="cost">What a run costs</h2>
+<p>The two-band notched box, 40 × 24 × 6 cells, dx = 0.5 ξ, κ = 2:</p>
+<table>
+<tr><th>run</th><th>cost</th></tr>
+<tr><td>defaults, no KWT</td><td>0.078 s per t<sub>GL</sub>: a rung of 1600 t<sub>GL</sub> in about two minutes</td></tr>
+<tr><td>KWT with γ̃ = 10 (defaults: stabilised stages and the rotating frame)</td><td>×2.2; the explicit step at the KWT bound would be ten times shorter</td></tr>
+<tr><td>Runge–Kutta–Chebyshev against Legendre stages, with KWT</td><td>−6 % per step at γ̃ = 10, −10 % at γ̃ = 30</td></tr>
+<tr><td><code>:open</code> boundary</td><td>×1.2 (×1.03 with KWT)</td></tr>
+<tr><td>an insulating buffer or a sample carved in vacuum</td><td>about ×3 a metal buffer: on the nanowire box, 4.5 ms per step against 1.5 ms without vacuum</td></tr>
+<tr><td><code>dt_scale = 1</code></td><td>×0.5, for onsets (below)</td></tr>
+</table>
+<p>With matched legacy settings and no KWT, release 2.0 does the operations of release 1.2 at the same cost; with its stabilised stages instead of Euler substeps it
+is 8 % faster on the notched box at κ = 25.</p>
+
+<h2 id="accuracy">What it costs in accuracy</h2>
+<ul>
+<li><strong>The solver tolerance of the insulating buffer</strong> (10<sup>−8</sup>): after 1000 steps of the nanowire the states differ by
+7 × 10<sup>−9</sup> in Ψ from those at 10<sup>−11</sup>, three orders below the scheme's own first-order error in time. A ladder of a notched
+nanowire gives the same bracket, and its flowing voltages agree to nine digits.</li>
+<li><strong><code>dt_scale = 1</code> for onsets.</strong> The delay of the first slip changed by 0.2 % without KWT; with KWT the silent state
+agreed to six digits and the delays were the same. Quote flowing voltages at the default step: in strong flow the voltage is a few per
+cent off at dt ≈ 0.04.</li>
+<li><strong>The mesh</strong> sets the largest error: absolute onsets in the tested flat-faced box carry 5–12 % at dx = 0.5 ξ.
+The tested polarity ratios and trends were less sensitive; carved surfaces need their own convergence check.</li>
+</ul>
+
+<h2 id="campaigns">Campaigns</h2>
+<p>Run one single-threaded process per physical core (<code>OPENBLAS_NUM_THREADS=1</code>). On a laptop the total gain saturates near 2.5
+times one process, set by the memory bandwidth. Two polarities as two processes halve the time of one run. Threads within one run
+give the same bits but no speed on a laptop (×0.8–1.06 with 2–8 threads); a box of 80 × 48 × 12 at dx = 0.25 ξ costs about 3.5 s
+per t<sub>GL</sub>.</p>
+
+<h2 id="gpu">GPU</h2>
+<p>The optional <code>gpu/TDGLGPU/</code> package accelerates ladder cycles with KernelAbstractions kernels and CUDA matrix
+products. The package README explains how to install CUDA in a separate application environment and lists supported combinations. State arrays
+remain Float64/ComplexF64, with the same optional Float32 PCG preconditioner as on CPU.</p>
+<p>Measurements, verdicts, checkpoints, direct <code>step!</code> calls, open-boundary FFTs and seeded random draws remain on
+the host. CPU CI tests the KernelAbstractions CPU backend; it does not certify CUDA. Small meshes may be slower on GPU.
+Benchmark the actual mesh and scheme, including transfers; A100 performance cannot be inferred from T4 measurements.</p>
+<p>The published <a href="https://github.com/georgeotjg/juliaTDGL/tree/main/gpu/TDGLGPU/validation">validation data</a>
+include 41 CUDA step configurations, two short ladders and five checkpoint continuations. The table gives medians of
+three twenty-step batches per path, from a fresh configured state and Stepper, after one discarded warm-up batch.
+The exact inputs, all samples, tolerances and hashes are included with the data.</p>
+<table>
+<tr><th>Sample cells / case</th><th>Laptop P0 ms/step</th><th>T4 batch ms/step</th><th>T4 cycle ms/step</th></tr>
+<tr><td>24 × 12 × 6</td><td>0.261</td><td>1.355</td><td>1.393</td></tr>
+<tr><td>48 × 24 × 12</td><td>2.142</td><td>2.268</td><td>2.405</td></tr>
+<tr><td>96 × 48 × 24</td><td>22.574</td><td>7.295</td><td>4.816</td></tr>
+<tr><td>96 × 48 × 24, PCG</td><td>146.370</td><td>26.903</td><td>21.040</td></tr>
+<tr><td>80 × 24 × 24, cable</td><td>171.454</td><td>58.412</td><td>52.191</td></tr>
+</table>
+<p>The T4 batch includes host work inside the accelerated step; the cycle adds upload/download. Both exclude compilation,
+construction, measurements, checkpoints and protocol. The two paths run separately in a fixed order without GPU clock
+control; the later cycle can measure faster. Do not subtract the columns to infer transfer cost. These are batch
+measurements against one laptop core, not whole-run speedups or combined laptop throughput. Older single-batch CUDA
+measurements remain labelled separately in the data.</p>
+<p><code>--require-gpu</code> rejects CPU fallback for unsupported ladder cycles and reports the backend and step counts.
+KA-CPU reconstructs link exponentials with its stepping kernel on resume. The two final CUDA checkpoints in the tested 96-step ladder matched the uninterrupted run byte for byte.</p>

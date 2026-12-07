@@ -21,7 +21,7 @@ function _stepper_12(par, mk; threads=false)
     terms = get(par, "heat", false) || get(par, "drag", 0.0) != 0
     sub = (par["pi_substeps_cfg"] == 1 || terms) ? (1, 1) : (1, 0)   # 1.2 takes one pi substep with terms on
     heat = get(par, "heat", false) ? Heat(D_T=par["D_T"], gamma_bath=par["gamma_bath"], eta=par["eta_J"],
-                                          joule=par["joule"], margin=par["heat_margin"]) : nothing
+                                          joule=par["joule"], margin=par["heat_margin"], historical_sweep=true) : nothing
     drag = get(par, "drag", 0.0) != 0 ? par["drag"] : nothing
     Stepper(md, gr, mk; implicit=impl, substeps=sub, dt_scale=par["dt_scale"],
             extrap=par["extrap"], threads=threads, heat=heat, drag=drag, selffield_bc=:slab, rkl=false)

@@ -324,7 +324,7 @@ history (`output/rungs_<label>.csv`) and obeys `STOP.txt`.
 """
 function ladder(st::Stepper{N}, s::State{N}, Jl::AbstractVector{<:Real}; H::Union{Real,AbstractVector},
                 label::String="J+", pr::Protocol=Protocol(), out_dir::String="",
-                resume::Union{Nothing,AbstractDict}=nothing) where N
+                resume::Union{Nothing,AbstractDict}=nothing, seed_history=nothing) where N
     gr = st.grid; mk = st.masks
     bands = _slip_bands(pr, N)
     any_band = pr.slip_band_mode === :any_band
@@ -376,10 +376,9 @@ function ladder(st::Stepper{N}, s::State{N}, Jl::AbstractVector{<:Real}; H::Unio
     _pcg_reset!(st)
     # each ladder draws its own noise stream (seed and label), so that the two polarities in one process or in two agree
     st.noise === nothing || copy!(st.noise.rng, Xoshiro(hash(label, st.noise.seed)))
+    history = isnothing(resume) ? seed_history : resume
+    isnothing(history) || _restore_solver_history!(st, history)
     if resume !== nothing
-        haskey(resume, "pcg_x1") && _pcg_back!(st, (true, (resume["pcg_x1"], resume["pcg_x2"], resume["pcg_x3"]),
-                                                    haskey(resume, "pcg_p1") ? (true, (resume["pcg_p1"], resume["pcg_p2"], resume["pcg_p3"])) : nothing))
-        st.noise !== nothing && haskey(resume, "noise_rng") && copy!(st.noise.rng, resume["noise_rng"])
         j0, lastF, nV, confirmed, cut = _restore_ladder!(out, Cooper0, ring, resume, Js, Hs, st, pr)
         copyto!(fieldOld, s.hz)
         isempty(hist) || _truncate_rungs(hist, j0)
@@ -516,7 +515,7 @@ function ladder(st::Stepper{N}, s::State{N}, Jl::AbstractVector{<:Real}; H::Unio
                 out.Vh[jp, µ] = ns < 1 ? 0.0 : -pendiente(th, view(Tser[µ], wh))
             end
         end
-        out.V[jp] = Vc; out.nslip[jp] = nslip; out.m[jp] = any_band ? mlast : m; out.conv[jp] = conv
+        out.V[jp] = Vc; out.nslip[jp] = nslip; out.m[jp] = mlast; out.conv[jp] = conv
         out.dmax[jp] = dmax_cur; out.nbig[jp] = nbig_cur
         out.M[jp] = magnetization(s.hz, Hc, gr)
         for µ in 1:N
@@ -546,7 +545,7 @@ function ladder(st::Stepper{N}, s::State{N}, Jl::AbstractVector{<:Real}; H::Unio
         end
         pr.verbose && @printf("[%s] J=%+.4f H=%.4f | V=%+.4e (slips %.2f) | Vh=%s | m=%d conv=%s | Nv=%s\n",
                               label, J, Hc, Vc, nslip, join((@sprintf("%+.3e", out.Vh[jp, µ]) for µ in 1:N), "/"),
-                              m, conv, join(out.Nv[jp, :], "/"))
+                              mlast, conv, join(out.Nv[jp, :], "/"))
         rate, µmax = _rung_measure(out.V, out.Vh, jp, any_band)
         tint = mlast * dt_cyc
         onset_class = _rung_class(abs(rate) * tint / (2pi), conv, any_band)
@@ -633,7 +632,7 @@ _state_of(p, w, gr, N) = State(gr, ntuple(µ -> w[p * "G$µ"], N), (w[p * "theta
                                (w[p * "hx"], w[p * "hy"], w[p * "hz"]))
 
 function _save_ladder(path, s, st, jp, Js, Hs, out, Cooper0, lastF, nV, confirmed, cut, ring, pr)
-    ex = Pair{String,Any}["jp" => jp, "J" => Js[1:jp], "V" => out.V[1:jp], "H" => Hs[jp], "Hs" => Hs[1:jp],
+    ex = Pair{String,Any}["mesh_spacing" => (st.grid.dx,st.grid.dy,st.grid.dz), "jp" => jp, "J" => Js[1:jp], "V" => out.V[1:jp], "H" => Hs[jp], "Hs" => Hs[1:jp],
                           "lastF" => lastF, "nV" => nV, "confirmed" => confirmed, "cut" => cut,
                           "ring_n" => length(ring)]
     for k in _OUT_KEYS
@@ -718,6 +717,21 @@ function _truncate_history(path, label, j0)
     length(keep) == length(L) || write(path, join(keep .* "\n"))
 end
 
+# New branches retain the integrator and RNG from the seeded rung while
+# starting their own sequence of currents and classifications.
+function _restore_solver_history!(st, w)
+    haskey(w, "pcg_x1") && _pcg_back!(st, (true, (w["pcg_x1"], w["pcg_x2"], w["pcg_x3"]),
+                                                haskey(w, "pcg_p1") ? (true, (w["pcg_p1"], w["pcg_p2"], w["pcg_p3"])) : nothing))
+    st.noise !== nothing && haskey(w, "noise_rng") && copy!(st.noise.rng, w["noise_rng"])
+    st
+end
+
+function _restore_rung_fields!(st, w)
+    restore_open!(st, w)
+    st.heat === nothing || copyto!(st.heat.θ, w["Temp"])
+    st
+end
+
 """
     resume_ladder(st, J; H, label, pr, out_dir) -> Ladder
 
@@ -730,12 +744,11 @@ function resume_ladder(st::Stepper{N}, Jl::AbstractVector{<:Real}; H::Union{Real
                        pr::Protocol=Protocol(), out_dir::String, write::Bool=true) where N
     path = joinpath(out_dir, "restart", "state_$(label).jld2")
     s, w = load_state(path, st.grid)
-    restore_open!(st, w)
-    st.heat === nothing || copyto!(st.heat.θ, w["Temp"])
+    _restore_rung_fields!(st, w)
     ladder(st, s, Jl; H=H, label=label, pr=pr, out_dir=write ? out_dir : "", resume=w)
 end
 
-# --- the run folder as the menu (tdgl/tui) reads it: julia.pid, STATUS.txt, j_history.csv and
+# --- the run folder as the menu (utilidades/tui) reads it: julia.pid, STATUS.txt, j_history.csv and
 #     run_info.txt at the folder root, the same files and columns release 1.2 writes ---------------
 _stamp() = Libc.strftime("%Y-%m-%d %H:%M:%S", time())
 

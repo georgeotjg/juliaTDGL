@@ -1,0 +1,93 @@
+<!-- file: protocol.html | nav: Protocol | title: The protocol | sections: ladder|A current ladder;verdict|The verdict;delay|The onset by the delay;refine|Refining an onset;noise|With noise;vortices|Counting vortices;resume|Stop, resume, polarities;report|Reporting an efficiency -->
+<h1>The protocol</h1>
+<p class="lead">How a current point is judged silent or dissipating, and how an onset and an efficiency are bracketed. Most of the
+silent failure modes of a diode simulation live here, not in the equations.</p>
+
+<h2 id="ladder">A current ladder</h2>
+<p>A run is a ladder of currents for each polarity. Each current starts from the state the previous one left, so the order of the
+ladder is part of the measurement: it gives the hysteresis. A point is integrated in cycles of <code>lMax</code> steps (40 by default)
+until it closes. The down branch (<code>scripts/hysteresis.jl</code>) walks the currents back from the state a ladder ended in and
+brackets the retrapping current I<sub>r</sub> by the same rule; <code>scripts/mh.jl</code> walks the field instead, 0 → H → 0 at a
+fixed current, for the magnetisation loop M(H) and the fields where vortices enter and leave.</p>
+
+<h2 id="verdict">The verdict</h2>
+<p>A rung integrated for Δt at voltage V carries |V|Δt/2π crossings per measuring line: silent below one, dissipating at ten or
+more, undecided in between.</p>
+<table>
+<tr><th>verdict</th><th>meaning</th></tr>
+<tr><td><code>F</code></td><td>a fixed point: |Ψ<sub>μ</sub>| and the field change by less than the tolerance per cycle after the floor
+<code>t_min_GL</code> (400 t<sub>GL</sub>), and the second half carries fewer than <code>f_margin</code> = 0.5 crossings per line.
+A slow flow near an onset can look fixed over a short cycle.</td></tr>
+<tr><td><code>V</code></td><td>dissipating: after the floor <code>t_min_GL_res</code> (1584 t<sub>GL</sub>), ten or more crossings per
+line, closed at <code>v_margin</code> = 1.1 times that, so the slope the verdict uses lands above ten.</td></tr>
+<tr><td><code>N</code></td><td>a sample gone normal: a point that would close <code>F</code> with ⟨|Ψ<sub>1</sub>|²⟩ below 2 % of the
+largest of the <code>F</code> points before it. The normal state is a fixed point with no phase to cross, so with large
+relaxation ratios or KWT an onset can be a collapse. <code>N</code> counts as dissipating.</td></tr>
+<tr><td><code>T</code></td><td>the heat model went above its cut.</td></tr>
+<tr><td><code>D</code></td><td>a point that closed <code>F</code> and crossed when continued (the delay, below).</td></tr>
+</table>
+
+<h2 id="delay">The onset by the delay</h2>
+<p>Near a saddle-node onset the delay before the first phase slip, after a jump from a silent state, diverges as</p>
+\[ D(J) = \frac{a}{\sqrt{J-J_c}} + b . \]
+<p>A window of fixed length therefore biases the onset up: the rung just above J<sub>c</sub> closes <code>F</code> on any finite
+window. In the two-band diode at κ = 2, the delays are 1600–2600 t<sub>GL</sub> against windows of 400. With
+<code>t_confirm_GL</code>, at the first <code>V</code> after an <code>F</code> the silent rungs below it are continued at their current,
+from copies of their closed states, up to that time in all. One that crosses becomes <code>D</code>, and the next one down is
+continued, until one stays silent. <code>delay_bracket</code> gives the onset that way; it is the one to quote.
+<code>crossing_times</code> measures delays directly, and <code>tools/delay_fit.py</code> fits the law.</p>
+
+<h2 id="refine">Refining an onset</h2>
+<p><code>scripts/refine.jl RUNDIR ±</code> reads a coarse ladder, finds its bracket, and runs a finer ladder inside it from the
+saved state of the last silent rung. It joins the two, gives the bracket and η, and can confirm by the delay
+(<code>--confirm T</code>). A coarse ladder in steps of 0.1 and one refinement in steps of 0.01 cost far less than a fine ladder from
+zero.</p>
+
+<h2 id="noise">With noise</h2>
+<p>In <code>[protocol]</code>, <code>slip_band_mode = "any_band"</code> lets each band trigger a flowing closure or a
+delay crossing. The window bracket uses the largest magnitude of the gated second-half voltages. An exhausted rung
+with a low rate remains undecided. The output records the triggering band. The default <code>"band1"</code> retains
+the historical rule and <code>V</code> still reports band 1.</p>
+<p>With delay confirmation enabled, <code>confirm_replay = true</code> saves the field PCG and random stream at each buffered
+rung. The confirmation runs on the host. A checkpoint must contain these histories for active terms to replay its saved rungs.</p>
+<p>With thermal noise the state never reaches a fixed point. A rung then closes silent when it has held <code>t_min_GL_res</code>
+without a phase slip on any band. Set that time to the waiting time the question needs. An escape time is a distribution, not a
+number: to measure one, run many seeds.</p>
+
+<h2 id="vortices">Counting vortices</h2>
+<p>The gauge-invariant phase differences around a plaquette plus the flux through it are 2π times an integer, exactly on the lattice.
+A vortex count is therefore an integer, not a rounding. Their sum over a plane equals the winding of the phase around the edge of
+the sample (the discrete Stokes theorem), which is the fluxoid, not the flux/2π: the screening currents of the edges carry field
+without vortices. Two cautions:</p>
+<ul>
+<li>A band with almost no condensate still gets the windings that the Josephson coupling imposes on it, so read a count with |Ψ<sub>μ</sub>|² beside
+it.</li>
+<li>Count on interior planes: the face planes are copies of their neighbours.</li>
+</ul>
+
+<h2 id="resume">Stop, resume, polarities</h2>
+<ul>
+<li><strong>Stop.</strong> A file <code>STOP.txt</code> in the run folder stops a run cleanly after the current point; the terminal menu
+writes it (key <code>s</code>).</li>
+<li><strong>Resume.</strong> <code>--resume</code> (key <code>u</code>) continues from the checkpoint, and the result is the one of a run
+that never stopped on CPU with identical arithmetic. This also holds with noise, materials and the insulating buffer.
+Before the first checkpoint, the configured initial seed is used. KA-CPU reconstructs both link levels with its own kernel. Restart comparisons across backends require a stated tolerance.</li>
+<li><strong>Polarities.</strong> <code>--polarity +</code> and <code>--polarity -</code> run the two polarities as two processes into the
+same folder; the one that ends second writes the summary.</li>
+</ul>
+
+<h2 id="report">Reporting an efficiency</h2>
+<p>A main checkpoint saves PCG/RNG history. Older states buffered for delay confirmation do not each have their own such
+history; rewinding one is a separate reproducibility limit. Do not treat the normal stop/resume tests as a guarantee for
+every buffered rewind.</p>
+<ul>
+<li>Quote the bracket of each onset, and η with its range from the brackets.</li>
+<li>Quote the onset by the delay when the window could bias it.</li>
+<li>Quote the mesh with an absolute onset. At dx = 0.5 ξ the tip of a notch is resolved at the scale of a cell, so absolute onsets
+carry an O(dx) error of 5–12 %; η and trends do not feel it.</li>
+<li>Run the mirror-symmetric control: it must give η = 0.</li>
+<li>Check ⟨|Ψ<sub>μ</sub>|²⟩ of every band before reading a band-resolved number, and L/λ<sub>c</sub> ≳ 10 with KWT.</li>
+<li>Quote flowing voltages at the default step.</li>
+</ul>
+<p>The paper (<a href="https://doi.org/10.5281/zenodo.23603709">doi:10.5281/zenodo.23603709</a>) describes the failure modes each of
+these rules guards against.</p>

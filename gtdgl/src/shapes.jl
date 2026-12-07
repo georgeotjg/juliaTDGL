@@ -213,13 +213,15 @@ _filas(t) = t isa AbstractString ? split(chomp(t), '\n') : t
 
 # value the voxel layer writes at (X, Y, Z), or nothing
 function _voxel(e, X, Y, Z)
-    dxv = Float64(get(e, "dx", 0.5)); dzv = Float64(get(e, "dz", dxv))
+    dxv = Float64(get(e, "dx", 0.5))
+    dyv = Float64(get(e, "dy", dxv))
+    dzv = Float64(get(e, "dz", dxv))
     capas = e["layers"]
     l = round(Int, Z / dzv) + 1
     (1 <= l <= length(capas)) || return nothing
     filas = _filas(capas[l])
     nr = length(filas)
-    r = nr - round(Int, Y / dxv)
+    r = nr - round(Int, Y / dyv)
     c = round(Int, X / dxv) + 1
     (1 <= r <= nr) || return nothing
     fila = collect(filas[r])
@@ -285,7 +287,7 @@ Writes the mask (nodes x1:x2, y1:y2, z1:z2) as a voxel shape: any 3D
 pattern, one character per value of f other than 1.
 """
 function write_voxels(path::AbstractString, fmask, p::Grid; comentario::AbstractString="")
-    (; x1, x2, y1, y2, z1, z2, dx, dz) = p
+    (; x1, x2, y1, y2, z1, z2, dx, dy, dz) = p
     chars = collect("#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
     pal = Dict{Float64,Char}()
     capas = String[]
@@ -311,7 +313,9 @@ function write_voxels(path::AbstractString, fmask, p::Grid; comentario::Abstract
     end
     open(path, "w") do io
         isempty(comentario) || println(io, "# ", comentario)
-        println(io, "[[shape]]\ntype = \"voxels\"\ndx = ", repr(dx), "\ndz = ", repr(dz))
+        println(io, "[[shape]]\ntype = \"voxels\"\ndx = ", repr(dx))
+        dy != dx && println(io, "dy = ", repr(dy))
+        println(io, "dz = ", repr(dz))
         println(io, "layers = [")
         for (n, c) in enumerate(capas)
             println(io, "\"\"\"\n", c, "\"\"\"", n < length(capas) ? "," : "")

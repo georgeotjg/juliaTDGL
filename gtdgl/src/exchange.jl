@@ -125,6 +125,7 @@ struct QPVar
     typ::Array{Int8,3}             # per unknown: 1 free, 0 cut (vacuum), 2 held at δ = 0 (one fluid)
     cx::Array{Float64,3}; cy::Array{Float64,3}; cz::Array{Float64,3}   # σ_l/h² on the links of the region (cx includes the two x ends)
     λ::Array{Float64,3}
+    σ::Array{Float64,3}             # nodal resistivity denominator for half-link heat
 end
 
 struct QPExchange
@@ -224,7 +225,7 @@ function _qp_var(md, gr, mt, mk, s, split, ν, rates, jr, kr, cond)
     cx = [link(i, j + j0, k + k0, i + 1, j + j0, k + k0, dx) for i in 1:n1+1, j in 1:nj, k in 1:nk]   # node i to i + 1
     cy = [link(i + 1, j + j0, k + k0, i + 1, j + 1 + j0, k + k0, dy) for i in 1:n1, j in 1:max(nj-1, 0), k in 1:nk]
     cz = [link(i + 1, j + j0, k + k0, i + 1, j + j0, k + 1 + k0, dz) for i in 1:n1, j in 1:nj, k in 1:max(nk-1, 0)]
-    QPVar(typ, cx, cy, cz, λ)
+    QPVar(typ, cx, cy, cz, λ, [σ(i+1, j+j0, k+k0) for i in 1:n1, j in 1:nj, k in 1:nk])
 end
 
 # y = −(∇·σ∇ − λ) x on the free unknowns, with variable coefficients (QPVar): a neighbour held at 0 (one fluid, or the x ends)
@@ -326,6 +327,10 @@ end
             c += γ[ν] * imag(p * Q[i,j,k])
             if dragν !== nothing && dragν[µ][ν] != 0
                 d = dragν[µ][ν]
+                degree = (τx[i,j,k] + τx[i-1,j,k]) * rx2 +
+                         (τy[i,j,k] + τy[i,j-1,k]) * ry2 +
+                         (τz[i,j,k] + τz[i,j,k-1]) * rz2
+                c -= d * degree * imag(p * Q[i,j,k])
                 c += d * (((τx[i,j,k]*imag(p*Vx[i,j,k]*Q[i+1,j,k]) + τx[i-1,j,k]*imag(p*conj(Vx[i-1,j,k])*Q[i-1,j,k])) * rx2 +
                            (τy[i,j,k]*imag(p*Vy[i,j,k]*Q[i,j+1,k]) + τy[i,j-1,k]*imag(p*conj(Vy[i,j-1,k])*Q[i,j-1,k])) * ry2) +
                           (τz[i,j,k]*imag(p*Vz[i,j,k]*Q[i,j,k+1]) + τz[i,j,k-1]*imag(p*conj(Vz[i,j,k-1])*Q[i,j,k-1])) * rz2)
@@ -382,14 +387,42 @@ function qp_potential!(qx::QPExchange, s, st)
     qx
 end
 
+# Material Joule density on a QP unknown. The conductances stored by the
+# elliptic operator are σ_link/h². Split each link in proportion to its two
+# half-resistances. A mirror face has half the transverse dual volume. A
+# pinned one-fluid node has δ=0 but borders can receive half-link power.
+@inline function _regional_qp_power(δ, cx, cy, cz, λ, σ, splitprod, j0, k0, i, j, k, dx2, dy2, dz2)
+    a, b, c = i-1, j-j0+1, k-k0+1
+    nx, ny, nz = size(λ)
+    (1 <= a <= nx && 1 <= b <= ny && 1 <= c <= nz) || return 0.0
+    @inbounds begin
+        v = δ[i,j,k]
+        x = abs2(cx[a,b,c] * (v-δ[i-1,j,k])) + abs2(cx[a+1,b,c] * (v-δ[i+1,j,k]))
+        y = 0.0; z = 0.0
+        b > 1  && (y += abs2(cy[a,b-1,c] * (v-δ[i,j-1,k])))
+        b < ny && (y += abs2(cy[a,b,c] * (v-δ[i,j+1,k])))
+        c > 1  && (z += abs2(cz[a,b,c-1] * (v-δ[i,j,k-1])))
+        c < nz && (z += abs2(cz[a,b,c] * (v-δ[i,j,k+1])))
+        (b == 1 || b == ny) && (y *= 2)
+        (c == 1 || c == nz) && (z *= 2)
+        return splitprod * ((dx2*x + dy2*y + dz2*z)/(2σ[a,b,c]) + λ[a,b,c]*v^2)
+    end
+end
+
 """
     qp_joule(qx, i, j, k, gr) -> Float64
 
 The Joule heat of the two fluids beyond σn|E|² on node (i, j, k): σn s_σ s_π|∇δ|² + G δ² (σn Σ_µ s_µ|∇μ_µ|² + Σ G_µν(μ_µ − μ_ν)²
-with N bands), from the potentials of this step; |∇·|² as the heat model takes |E|² (the mean over the two links of each axis).
+with N bands), from the potentials of this step. The regional two-fluid operator uses its nodal exchange coefficient and
+allocates each conducting link by its two half-resistances. The thermal stencil subsequently applies its deposition mask.
 """
 function qp_joule(qx::QPExchange, i, j, k, gr)
     δ = qx.δ
+    v = qx.var
+    if v !== nothing
+        return _regional_qp_power(δ,v.cx,v.cy,v.cz,v.λ,v.σ,prod(qx.s),qx.ps.j0,qx.ps.k0,
+                                  i,j,k,gr.dx^2,gr.dy^2,gr.dz^2)
+    end
     @inbounds q = 0.5 * ((δ[i+1,j,k] - δ[i,j,k])^2 + (δ[i,j,k] - δ[i-1,j,k])^2) / gr.dx^2 +
                   0.5 * ((δ[i,j+1,k] - δ[i,j,k])^2 + (δ[i,j,k] - δ[i,j-1,k])^2) / gr.dy^2 +
                   0.5 * ((δ[i,j,k+1] - δ[i,j,k])^2 + (δ[i,j,k] - δ[i,j,k-1])^2) / gr.dz^2

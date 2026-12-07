@@ -12,12 +12,15 @@ From the repository root, with Julia 1.13:
 julia --project=gpu/TDGLGPU -e 'using Pkg; Pkg.instantiate()'
 ```
 
-The project locates TDGL through its relative `[sources]` entry. Keep the package in the repository layout. For CUDA,
-install the optional backend in this environment on a machine with a compatible NVIDIA driver:
+For NVIDIA, create an application environment alongside the distribution. The following commands resolve both local packages and the optional CUDA backend. Run them from the distribution root with a compatible registry and driver.
 
 ```bash
-julia --project=gpu/TDGLGPU -e 'using Pkg; Pkg.add("CUDA"); using CUDA; CUDA.versioninfo()'
+export TDGL_CUDA_PROJECT="$(realpath -m ../juliaTDGL-cuda-env)"
+julia --project="$TDGL_CUDA_PROJECT" -e 'using Pkg; Pkg.develop([PackageSpec(path=abspath(p)) for p in ("gtdgl","gpu/TDGLGPU")]); Pkg.add(["CUDA","KernelAbstractions","LinearAlgebra","Printf","Dates","SHA","TOML"]); using CUDA; @assert CUDA.functional()'
+julia --project=gtdgl gtdgl/scripts/run.jl examples/contact/run.toml --dir runs/contact-cuda --require-gpu
 ```
+
+The menu reads this environment variable when launching or resuming with CUDA. It uses the launcher from this distribution, which verifies both package roots. Keep the external Project and Manifest alongside the execution receipts.
 
 CUDA is not required to use or test the CPU backend. No GPU access is provided by installing this package.
 
@@ -36,9 +39,9 @@ end
 Or use the command-line wrapper:
 
 ```bash
-julia --project=gpu/TDGLGPU gpu/TDGLGPU/scripts/run_gpu.jl run.toml --dir out/example --require-gpu
+julia --project="$TDGL_CUDA_PROJECT" gpu/TDGLGPU/scripts/run_gpu.jl run.toml --dir out/example --require-gpu
 julia --project=gpu/TDGLGPU gpu/TDGLGPU/scripts/run_gpu.jl run.toml --dir out/cpu-check --cpu-backend
-julia --project=gpu/TDGLGPU gpu/TDGLGPU/scripts/with_gpu.jl gtdgl/scripts/run.jl run.toml --dir out/example
+julia --project="$TDGL_CUDA_PROJECT" gpu/TDGLGPU/scripts/with_gpu.jl --require-gpu gtdgl/scripts/run.jl run.toml --dir out/example
 ```
 
 The wrappers accept `--help` and `--require-gpu`; `run_gpu.jl` also accepts `--resume` and `--polarity +|-`. Strict mode
@@ -46,6 +49,8 @@ requires functional CUDA and errors on unsupported steppers. It cannot be combin
 move host responsibilities onto the device. Both wrappers report the backend and accelerated/fallback step counts;
 `execution_stats()` exposes these counts in Julia. KA-CPU is named explicitly. There is no `gpu=true` run-file key.
 The low-level interface is `GPUStepper`, `device_state`, `gpu_steps!` and `host_state!`.
+
+When wrapping `gtdgl/scripts/run.jl`, the wrapper uses the same accelerator launcher and execution receipt as `run_gpu.jl`. Each completed invocation records its backend counters, accelerator source identity, application manifest identity and the output checkpoint of each requested polarity in `output/executions/`.
 
 ## Scope
 
@@ -66,10 +71,7 @@ open boundary computes its FFT on the host; the seeded random stream is generate
 device-resident application.
 
 `--resume` reads the normal JLD2 checkpoints, including PCG history, the open-boundary ramp, temperature and seeded RNG.
-Continuations need not have identical bits across CPU/device arithmetic: link exponentials are reconstructed on CPU when
-loading a checkpoint. A short KA-CPU noise/KWT/PCG restart comparison differed by about 4e-13 in Ψ, with identical RNG,
-verdicts and cycles. Deterministic bar/slab/open and heat cases are checked separately, including the next open-boundary
-FFT update. These short checks do not establish invariance of every critical-current bracket.
+KA-CPU reconstructs both link time levels using its stepping kernel. The targeted restart checks gave zero final field differences in five tested configurations. On the T4 the two resumed final checkpoints matched their uninterrupted counterparts byte for byte. These short checks do not establish invariance of every critical-current bracket.
 
 ## Validation
 
@@ -78,8 +80,10 @@ FFT update. These short checks do not establish invariance of every critical-cur
 OPENBLAS_NUM_THREADS=1 julia --project=gpu/TDGLGPU -e 'using Pkg; Pkg.test()'
 
 # On an actual CUDA device: the same checks plus four larger step cases (41 step cases in total).
-OPENBLAS_NUM_THREADS=1 julia --project=gpu/TDGLGPU gpu/TDGLGPU/test/validate.jl cuda 20
+OPENBLAS_NUM_THREADS=1 julia --project="$TDGL_CUDA_PROJECT" gpu/TDGLGPU/test/validate.jl cuda 20
 ```
+
+When running the KA-CPU launcher directly with a read-only home, set `POCL_CACHE_DIR` to a writable directory before starting Julia. The test runner creates its own cache.
 
 The runner writes environment versions, source SHA-256 values, per-case tolerances/errors and timings to
 `out/gpu_validation/`. Set `TDGLGPU_TEST_WORKDIR` to choose another destination. KA-CPU keeps its PoCL cache

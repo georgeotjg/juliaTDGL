@@ -18,6 +18,38 @@ class ReportTests(unittest.TestCase):
             (root / "output/summary.json").write_text(json.dumps({"result": result}))
             return rr.report(root)
 
+    def test_material_file_kappa_and_termination(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "output").mkdir()
+            config = root / "run.toml"
+            config.write_text('[material]\nfile="mgb2_model_II.toml"\n')
+            self.assertIn("κ = from material file", rr.report(root))
+            (root / "output/summary.json").write_text(json.dumps({"material": {"kappa": 2.5}, "result": {}}))
+            self.assertIn("κ = 2.5", rr.options(root)[0])
+            config.write_text(config.read_text() + 'kappa=3.0\n')
+            self.assertIn("κ = 3.0", rr.options(root)[0])
+            self.assertIn("* reached mMax", rr.report(root))
+
+    def test_partial_summary_uses_saved_rungs(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            out = root / "output"
+            out.mkdir()
+            (root / "run.toml").write_text('[material]\nfile="mgb2_dirty.toml"\n')
+            (out / "rungs_J+.csv").write_text("J,V,conv\n0.1,0,F\n0.2,0.01,V\n")
+            for partial in ('{"result":', "null", '{"material": {}}'):
+                with self.subTest(partial=partial):
+                    (out / "summary.json").write_text(partial)
+                    self.assertEqual(rr.summary_of(root)["bp"], (0.1, 0.2))
+                    text = rr.report(root)
+                    self.assertIn("From the rungs", text)
+                    self.assertIn("incomplete summary.json", text)
+                    self.assertIn("κ = from material file", text)
+                    self.assertIn("two finite brackets are needed", text)
+            (out / "summary.json").write_text('{"material": {"kappa": 2.5}}')
+            self.assertIn("κ = 2.5", rr.report(root))
+
     def test_unresolved_ladder(self):
         text = self.render({"bracket_pos": [0.4, None], "bracket_neg": [0.4, None],
                             "eta_percent": [None, None, None]})
