@@ -187,6 +187,7 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
     <label>Ny <input type="number" id="Ny" min="4" max="200" value="24"></label>
     <label>Nz <input type="number" id="Nz" min="2" max="64" value="6"></label>
     <label>dx <input type="number" id="dx" step="0.05" value="0.5"></label>
+    <label>dy <input type="number" id="dy" step="0.05" value="0.5"></label>
     <label>dz <input type="number" id="dz" step="0.05" value="0.5"></label>
     <label title="cells next to the injection faces (x) that must stay untouched">margin <input type="number" id="margen" min="0" value="6"></label>
     <label>H <input type="number" id="H" step="0.005" value="0.03"></label>
@@ -279,7 +280,7 @@ function interno(e) {
   return o;
 }
 const S = {
-  caja: { Nx: 40, Ny: 24, Nz: 6, dx: 0.5, dz: 0.5, margen: 6, H: 0.03, xir: 4 },
+  caja: { Nx: 40, Ny: 24, Nz: 6, dx: 0.5, dy: 0.5, dz: 0.5, margen: 6, H: 0.03, xir: 4 },
   elems: [],            // figures and at most one {tipo:'voxeles'} (the pencil layer)
   vox: null,            // vox[(k*Ny + j)*Nx + i]: pencil character (j = 0 is y1, k = 0 bottom)
   paleta: {
@@ -316,7 +317,8 @@ const extension = e => ejeDe(e) === "z" ? e.z : e.along;          // extent alon
 function ponerExtension(e, z) { if (ejeDe(e) === "z") e.z = z; else e.along = z; }
 // (u, v, along) of a point for a figure of axis ax, and the length of the sample along it
 const plano = (ax, X, Y, Z) => ax === "x" ? [Y, Z, X] : ax === "y" ? [X, Z, Y] : [X, Y, Z];
-function largo(ax) { const c = S.caja; return ax === "x" ? (c.Nx - 1) * c.dx : ax === "y" ? (c.Ny - 1) * c.dx : (c.Nz - 1) * c.dz; }
+const paso = ax => S.caja[{x: "dx", y: "dy", z: "dz"}[ax]];
+function largo(ax) { const c = S.caja; return (c[{x: "Nx", y: "Ny", z: "Nz"}[ax]] - 1) * paso(ax); }
 function local(e, X, Y) {
   const [cx, cy] = centro(e), dx = X - cx, dy = Y - cy;
   const th = (e.rot || 0) * Math.PI / 180;
@@ -372,13 +374,13 @@ const fDe = q => q.f !== undefined ? q.f : (q.material ? 1 : 0);
 // (release 2: 0 = the run's [material], n = the n-th name in S.matNombres, a [materials.<name>] table of the run file; a figure
 // without material leaves it as it was, as src/shapes.jl)
 function rasterizar() {
-  const { Nx, Ny, Nz, dx, dz } = S.caja;
+  const { Nx, Ny, Nz, dx, dy, dz } = S.caja;
   const f = new Float64Array(Nx * Ny * Nz).fill(1), vac = new Uint8Array(Nx * Ny * Nz), mat = new Uint8Array(Nx * Ny * Nz);
   const nombres = [], idx = m => { let a = nombres.indexOf(m); if (a < 0) { nombres.push(m); a = nombres.length - 1; } return a + 1; };
   const poner = (n, q) => { if (q.vacuum) { vac[n] = 1; f[n] = 0; } else { vac[n] = 0; f[n] = fDe(q); }
                             if (q.material) mat[n] = idx(String(q.material)); };
   for (let k = 0; k < Nz; k++) for (let j = 0; j < Ny; j++) for (let i = 0; i < Nx; i++) {
-    const X = i * dx, Y = j * dx, Z = k * dz, n = vi(i, j, k);
+    const X = i * dx, Y = j * dy, Z = k * dz, n = vi(i, j, k);
     for (const e of S.elems) {
       if (e.tipo === "voxeles") {
         const ch = S.vox[n];
@@ -450,7 +452,7 @@ function caraCercana(vw) {
 const EJE_VISTA = { top: "z", xz: "y", yz: "x" }, VISTA_EJE = { z: "top", y: "xz", x: "yz" };
 function zDeCara(vw = "top") {   // range [ξσ] along the axis of view vw of the face layers (from/depth)
   if (VISTA_CARA[S.cara] !== vw) caraCercana(vw);
-  const L = capasCara(), d = vw === "top" ? S.caja.dz : S.caja.dx;
+  const L = capasCara(), d = paso(EJE_VISTA[vw]);
   return [+(Math.min(...L) * d).toFixed(6), +(Math.max(...L) * d).toFixed(6)];
 }
 // cells with f ≠ 1 on each outer face of the sample
@@ -564,14 +566,14 @@ function aToml() {
   const capas = capasTexto();
   const usados = [...new Set(S.vox.filter(ch => ch !== "."))];
   const out = [`# Shape for juliaTDGL: GEOM_MODE = "CUSTOM", geom_file = this file. Units: ξσ.`,
-               `# Drawn on a box of ${c.Nx}x${c.Ny}x${c.Nz} nodes, dx = ${c.dx}, dz = ${c.dz}.`,
+               `# Drawn on a box of ${c.Nx}x${c.Ny}x${c.Nz} nodes, dx = ${c.dx}, dy = ${c.dy}, dz = ${c.dz}.`,
                ...(S.vac && S.vac.some(v => v) ? [`# Has vacuum (a sculpted sample): release 2 only, with sigma_vac in [scheme] and selffield_bc = "bar" or "open".`] : []),
                ...(S.matNombres && S.matNombres.length ? [`# Materials: ${S.matNombres.join(", ")} (release 2): the run file needs a [materials.<name>] table for each, with every key its [material] gives.`] : []),
                `# editor-json: ${JSON.stringify({ caja: c, elems: S.elems, paleta: S.paleta, capas: capas.map(f => f.join("|")) })}`, ""];
   for (const e of S.elems) {
     if (e.tipo === "voxeles") {
       if (!usados.length) continue;
-      out.push("[[shape]]", `type = "voxels"`, `dx = ${num(c.dx)}`, `dz = ${num(c.dz)}`, "layers = [");
+      out.push("[[shape]]", `type = "voxels"`, `dx = ${numF(c.dx)}`, `dy = ${numF(c.dy)}`, `dz = ${numF(c.dz)}`, "layers = [");
       capas.forEach((filas, k) => out.push(`"""\n${filas.join("\n")}"""${k < capas.length - 1 ? "," : ""}`));
       out.push("]", "", "[shape.palette]");
       for (const ch of usados) { const q = S.paleta[ch] || {}, m = q.material ? `, material = "${q.material}"` : "";
@@ -617,7 +619,7 @@ function aRunToml(nombre, catalogo = [], bandas = {}) {
                   `# (or its own file of materials/; inline bands must give every key [material] gives: Gamma, beta, gamma_kwt, the coupling)`);
     out.push(`transparency = { material = 1.0 }   # the barrier to the run's [material], t in (0, 1]`, "");
   }
-  out.push("[mesh]", `nx = ${c.Nx}`, `ny = ${c.Ny}`, `nz = ${c.Nz}`, `dx = ${num(c.dx)}`, ...(c.dz === c.dx ? [] : [`dz = ${num(c.dz)}`]), `buf = ${vac ? 2 : 1}`, "",
+  out.push("[mesh]", `nx = ${c.Nx}`, `ny = ${c.Ny}`, `nz = ${c.Nz}`, `dx = ${numF(c.dx)}`, ...(c.dy === c.dx ? [] : [`dy = ${numF(c.dy)}`]), ...(c.dz === c.dx ? [] : [`dz = ${numF(c.dz)}`]), `buf = ${vac ? 2 : 1}`, "",
            "[geometry]", `GEOM_MODE = "CUSTOM"`, `geom_file = "${nombre}.toml"`, "");
   out.push("[scheme]");
   if (vac) out.push(`sigma_vac = 0.01                # the shape has vacuum: an insulating buffer (a sculpted sample)`);
@@ -629,9 +631,40 @@ let tono = 0;
 function colorNuevo() { tono = (tono + 67) % 360; return `hsl(${tono},55%,48%)`; }
 // Loads editor data (editor-json) or the TOML parsed by the server. Pixel
 // layers (templates) become voxels with the same z rule as shapes.jl.
+function normalizarDatos(input) {
+  const d = JSON.parse(JSON.stringify(input));
+  const elems = (d.elems || d.forma || d.shape || []).map(interno);
+  d.elems = elems;
+  const sampled = elems.filter(e => ["pixeles", "voxeles"].includes(e.tipo) && (e.capas || e.filas));
+  const rows = t => Array.isArray(t) ? t : String(t).replace(/\n$/, "").split("\n");
+  const grids = sampled.map(e => {
+    const layers = e.tipo === "voxeles" ? e.capas.map(rows) : [rows(e.filas)];
+    const Ny = layers[0]?.length, Nx = layers[0]?.[0]?.length;
+    if (!Nx || !Ny || layers.some(l => l.length !== Ny || l.some(r => r.length !== Nx)))
+      throw Error("Voxel/pixel layers must contain equally sized, nonempty rows.");
+    const dx = Number(e.dx ?? 0.5), dy = Number(e.tipo === "pixeles" ? dx : (e.dy ?? dx));
+    return {Nx, Ny, ...(e.tipo === "voxeles" ? {Nz: layers.length} : {}), dx, dy, ...(e.tipo === "voxeles" ? {dz: Number(e.dz ?? dx)} : {})};
+  });
+  // Legacy editor files omitted dy: their y spacing is their own dx, not
+  // whichever rectangular spacing happened to be on screen before importing.
+  d.caja = d.caja ? {...S.caja, ...d.caja, dy: d.caja.dy ?? d.caja.dx ?? 0.5}
+                   : {...S.caja, ...(grids[0] || {})};
+  for (const g of grids) for (const [key, value] of Object.entries(g))
+    if (Number(d.caja[key]) !== value)
+      throw Error("The editor needs one common voxel grid. Resample layers with different sizes or spacings before editing.");
+  for (const key of ["Nx", "Ny", "Nz", "dx", "dy", "dz"]) {
+    const n = Number(d.caja[key]);
+    if (!Number.isFinite(n) || n <= 0 || (key.startsWith("N") && !Number.isInteger(n)))
+      throw Error(`${key} must be finite and positive${key.startsWith("N") ? " (whole nodes)" : ""}.`);
+    d.caja[key] = n;
+  }
+  if (d.caja.Nx * d.caja.Ny * d.caja.Nz > 200 * 200 * 64)
+    throw Error("The editor supports at most 2,560,000 nodes; use the solver directly for larger grids.");
+  return d;
+}
 function aplicarDatos(d) {
-  if (!d.caja && (d.shape || d.forma)) d = { forma: (d.shape || d.forma).map(interno) };
-  if (d.caja) Object.assign(S.caja, d.caja);
+  d = normalizarDatos(d);
+  Object.assign(S.caja, d.caja);
   const { Nx, Ny, Nz, dz } = S.caja, Lz = (Nz - 1) * dz;
   S.elems = []; S.sel = -1; S.vox = nuevaVox(Nx, Ny, Nz);
   if (d.paleta) for (const [ch, q] of Object.entries(d.paleta))
@@ -688,23 +721,20 @@ function colorF(v) {
   const t = 1 - Math.max(0, v);
   return `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)},${Math.round(a[1] + (b[1] - a[1]) * t)},${Math.round(a[2] + (b[2] - a[2]) * t)})`;
 }
-function celda(g, x, y, w, v, vac) {
-  if (vac) { g.fillStyle = css("--vac"); g.fillRect(x, y, w, w); return; }
-  g.fillStyle = v <= 0 ? css("--nm") : colorF(v); g.fillRect(x, y, w, w);
-  if (v <= 0 && w >= 6) { g.strokeStyle = css("--hatch"); g.lineWidth = 1; g.beginPath(); g.moveTo(x, y + w); g.lineTo(x + w, y); g.stroke(); }
+function celda(g, x, y, w, h, v, vac) {
+  if (vac) { g.fillStyle = css("--vac"); g.fillRect(x, y, w, h); return; }
+  g.fillStyle = v <= 0 ? css("--nm") : colorF(v); g.fillRect(x, y, w, h);
+  if (v <= 0 && Math.min(w, h) >= 6) { g.strokeStyle = css("--hatch"); g.lineWidth = 1; g.beginPath(); g.moveTo(x, y + h); g.lineTo(x + w, y); g.stroke(); }
 }
-// geometry of each view: nu × nv cells, origin (ox, oy), size cs
+// geometry of each view: nu × nv cells, origin (ox, oy), physical cell sizes cu, cv
 const V = { top: {}, xz: {}, yz: {} };
 function medirVistas() {
-  const { Nx, Ny, Nz } = S.caja;
-  const W = $("top").clientWidth || 900;
-  const ox = 62;                       // left margin for the axis labels
-  // each view its own cell size: the cuts are thin, so they get larger cells
-  const tam = (nu, nv, hmax) => Math.max(4, Math.floor(Math.min((W - ox - 10) / nu, hmax / nv)));
-  V.top = { nu: Nx, nv: Ny, cs: tam(Nx, Ny, 520), ox, oy: 14 };
-  V.xz = { nu: Nx, nv: Nz, cs: tam(Nx, Nz, 320), ox, oy: 14 };
-  V.yz = { nu: Ny, nv: Nz, cs: tam(Ny, Nz, 320), ox, oy: 14 };
-  for (const v of ["top", "xz", "yz"]) { $(v).width = W; $(v).height = V[v].cs * V[v].nv + 36; }
+  const { Nx, Ny, Nz } = S.caja, W = $("top").clientWidth || 900, ox = 62;
+  for (const [vw, nu, nv, hmax] of [["top", Nx, Ny, 520], ["xz", Nx, Nz, 320], ["yz", Ny, Nz, 320]]) {
+    const [du, dv] = pasos(vw), scale = Math.min((W - ox - 10) / (nu * du), hmax / (nv * dv));
+    V[vw] = { nu, nv, cu: du * scale, cv: dv * scale, ox, oy: 14 };
+    $(vw).width = W; $(vw).height = Math.ceil(V[vw].cv * nv + 36);
+  }
 }
 function linea(g, color, x0, y0, x1, y1, guion) {
   g.strokeStyle = color; g.lineWidth = 2; g.setLineDash(guion ? [6, 4] : []);
@@ -714,20 +744,20 @@ function dibujarVista(vw) {
   const cv = $(vw), g = cv.getContext("2d"), q = V[vw];
   const { Nx, margen } = S.caja;
   g.clearRect(0, 0, cv.width, cv.height);
-  const gap = q.cs > 6 ? 1 : 0;
+  const gap = Math.min(q.cu, q.cv) > 6 ? 1 : 0;
   for (let v = 0; v < q.nv; v++) for (let u = 0; u < q.nu; u++) {
     const [i, j, k] = aIJK(vw, u, v);
-    celda(g, q.ox + u * q.cs, q.oy + (q.nv - 1 - v) * q.cs, q.cs - gap, F(i, j, k), VAC(i, j, k));
+    celda(g, q.ox + u * q.cu, q.oy + (q.nv - 1 - v) * q.cv, q.cu - gap, q.cv - gap, F(i, j, k), VAC(i, j, k));
     const mm = MAT(i, j, k);
-    if (mm && !VAC(i, j, k)) { g.fillStyle = colorMat(mm, 0.45); g.fillRect(q.ox + u * q.cs, q.oy + (q.nv - 1 - v) * q.cs, q.cs - gap, q.cs - gap); }
+    if (mm && !VAC(i, j, k)) { g.fillStyle = colorMat(mm, 0.45); g.fillRect(q.ox + u * q.cu, q.oy + (q.nv - 1 - v) * q.cv, q.cu - gap, q.cv - gap); }
     const ch = S.vox[vi(i, j, k)];
-    if (ch !== "." && S.paleta[ch]) { g.fillStyle = S.paleta[ch].color; const r = Math.max(2, q.cs * 0.22);
-      g.fillRect(q.ox + u * q.cs + q.cs / 2 - r / 2, q.oy + (q.nv - 1 - v) * q.cs + q.cs / 2 - r / 2, r, r); }
+    if (ch !== "." && S.paleta[ch]) { g.fillStyle = S.paleta[ch].color; const r = Math.max(2, Math.min(q.cu, q.cv) * 0.22);
+      g.fillRect(q.ox + u * q.cu + q.cu / 2 - r / 2, q.oy + (q.nv - 1 - v) * q.cv + q.cv / 2 - r / 2, r, r); }
   }
-  const W = q.nu * q.cs, Hh = q.nv * q.cs;
-  if (vw !== "yz") { g.fillStyle = css("--margin"); g.fillRect(q.ox, q.oy, margen * q.cs, Hh); g.fillRect(q.ox + (Nx - margen) * q.cs, q.oy, margen * q.cs, Hh); }
+  const W = q.nu * q.cu, Hh = q.nv * q.cv;
+  if (vw !== "yz") { g.fillStyle = css("--margin"); g.fillRect(q.ox, q.oy, margen * q.cu, Hh); g.fillRect(q.ox + (Nx - margen) * q.cu, q.oy, margen * q.cu, Hh); }
   const cA = css("--cutA"), cB = css("--cutB"), cK = css("--cutK");
-  const xu = u => q.ox + u * q.cs + q.cs / 2, yv = v => q.oy + (q.nv - 1 - v) * q.cs + q.cs / 2;
+  const xu = u => q.ox + u * q.cu + q.cu / 2, yv = v => q.oy + (q.nv - 1 - v) * q.cv + q.cv / 2;
   if (vw === "top") { linea(g, cA, q.ox, yv(S.jc), q.ox + W, yv(S.jc), true); linea(g, cB, xu(S.ic), q.oy, xu(S.ic), q.oy + Hh, true); }
   if (vw === "xz") { linea(g, cK, q.ox, yv(S.k), q.ox + W, yv(S.k), true); linea(g, cB, xu(S.ic), q.oy, xu(S.ic), q.oy + Hh, true); }
   if (vw === "yz") { linea(g, cK, q.ox, yv(S.k), q.ox + W, yv(S.k), true); linea(g, cA, xu(S.jc), q.oy, xu(S.jc), q.oy + Hh, true); }
@@ -738,13 +768,13 @@ function dibujarVista(vw) {
   if (S.arr && S.arr.prev && S.arr.vistaFig === vw) contorno(g, S.arr.prev, true, vw);
   if (S.arr && S.arr.vista === vw && S.arr.recta && S.arr.ruta) {   // preview of the straight stroke
     g.fillStyle = css("--accent");
-    for (const [u, v] of S.arr.ruta) g.fillRect(q.ox + u * q.cs + q.cs * 0.3, q.oy + (q.nv - 1 - v) * q.cs + q.cs * 0.3, q.cs * 0.4, q.cs * 0.4);
+    for (const [u, v] of S.arr.ruta) g.fillRect(q.ox + u * q.cu + q.cu * 0.3, q.oy + (q.nv - 1 - v) * q.cv + q.cv * 0.3, q.cu * 0.4, q.cv * 0.4);
   }
   if (vw === "top" && $("espejo").checked) {        // the shape reflected in y (what _REF runs)
     g.strokeStyle = css("--accent"); g.lineWidth = 1.2;
     for (let v = 0; v < q.nv; v++) for (let u = 0; u < q.nu; u++) {
       const m = F(u, q.nv - 1 - v, S.k), mv = VAC(u, q.nv - 1 - v, S.k);
-      if ((m !== F(u, v, S.k) || mv !== VAC(u, v, S.k)) && (m !== 1 || mv)) g.strokeRect(q.ox + u * q.cs + 2, q.oy + (q.nv - 1 - v) * q.cs + 2, q.cs - 5, q.cs - 5);
+      if ((m !== F(u, v, S.k) || mv !== VAC(u, v, S.k)) && (m !== 1 || mv)) g.strokeRect(q.ox + u * q.cu + 2, q.oy + (q.nv - 1 - v) * q.cv + 2, Math.max(0, q.cu - 5), Math.max(0, q.cv - 5));
     }
   }
   if (vw === "top" && $("fisica3d").checked) {
@@ -764,26 +794,26 @@ const enVista = (e, vw) => e.tipo === "esfera" || vistaDe(e) === vw;
 function esferaEn(e, vw) {
   const c = S.caja;
   if (vw === "top") return [e.x, e.y, S.k * c.dz - e.zc];
-  if (vw === "xz") return [e.x, e.zc, S.jc * c.dx - e.y];
+  if (vw === "xz") return [e.x, e.zc, S.jc * c.dy - e.y];
   return [e.y, e.zc, S.ic * c.dx - e.x];
 }
 function moverEsfera(e, vw, a, b) {
   if (vw === "top") { e.x += a; e.y += b; } else if (vw === "xz") { e.x += a; e.zc += b; } else { e.y += a; e.zc += b; }
 }
 // cell size along u and v of a view [ξσ]
-const pasos = vw => vw === "top" ? [S.caja.dx, S.caja.dx] : [S.caja.dx, S.caja.dz];
-function aPx(U, W, vw = "top") { const q = V[vw], [du, dv] = pasos(vw); return [q.ox + (U / du) * q.cs + q.cs / 2, q.oy + (q.nv - 1 - W / dv) * q.cs + q.cs / 2]; }
+const pasos = vw => vw === "top" ? [S.caja.dx, S.caja.dy] : vw === "xz" ? [S.caja.dx, S.caja.dz] : [S.caja.dy, S.caja.dz];
+function aPx(U, W, vw = "top") { const q = V[vw], [du, dv] = pasos(vw); return [q.ox + (U / du) * q.cu + q.cu / 2, q.oy + (q.nv - 1 - W / dv) * q.cv + q.cv / 2]; }
 function contorno(g, e, sel, vw = "top") {
   g.strokeStyle = sel ? css("--accent") : css("--muted"); g.lineWidth = sel ? 2.5 : 1.2;
   g.setLineDash(e.f > 0 && !e.vacuum ? [5, 3] : []);
   g.beginPath();
-  const cs = V[vw].cs, [du, dv] = pasos(vw);
+  const {cu: cw, cv: ch} = V[vw], [du, dv] = pasos(vw);
   if (e.tipo === "esfera") {      // its outline (dotted) and, solid, its section on the cut of this view
     const [cu, cv, d] = esferaEn(e, vw), rc2 = e.r * e.r - d * d, [px, py] = aPx(cu, cv, vw), dash = g.getLineDash();
-    g.setLineDash([2, 4]); g.ellipse(px, py, e.r / du * cs, e.r / dv * cs, 0, 0, 2 * Math.PI); g.stroke();
+    g.setLineDash([2, 4]); g.ellipse(px, py, e.r / du * cw, e.r / dv * ch, 0, 0, 2 * Math.PI); g.stroke();
     g.setLineDash(dash); g.beginPath();
-    if (rc2 > 0) g.ellipse(px, py, Math.sqrt(rc2) / du * cs, Math.sqrt(rc2) / dv * cs, 0, 0, 2 * Math.PI);
-  } else if (e.tipo === "circulo") { const [cx, cy] = centro(e), [px, py] = aPx(cx, cy, vw); g.ellipse(px, py, e.r / du * cs, e.r / dv * cs, 0, 0, 2 * Math.PI); }
+    if (rc2 > 0) g.ellipse(px, py, Math.sqrt(rc2) / du * cw, Math.sqrt(rc2) / dv * ch, 0, 0, 2 * Math.PI);
+  } else if (e.tipo === "circulo") { const [cx, cy] = centro(e), [px, py] = aPx(cx, cy, vw); g.ellipse(px, py, e.r / du * cw, e.r / dv * ch, 0, 0, 2 * Math.PI); }
   else {
     const [vx, vy] = verticesLocales(e), [cx, cy] = centro(e);
     const th = (e.rot || 0) * Math.PI / 180, c = Math.cos(th), s = Math.sin(th);
@@ -799,17 +829,17 @@ function contorno(g, e, sel, vw = "top") {
 const C3 = { yaw: -0.6, pitch: 0.9, zoom: 1, arr: null };
 function dibujar3D() {
   const cv = $("iso"), g = cv.getContext("2d");
-  const { Nx, Ny, Nz, dx, dz } = S.caja;
+  const { Nx, Ny, Nz, dx, dy, dz } = S.caja;
   const W = cv.clientWidth || 320; cv.width = W; cv.height = 300;
   g.clearRect(0, 0, cv.width, cv.height);
   const solo = $("soloHuecos").checked;
   // the material (superconductor and normal metal); vacuum is never drawn. "removed only": what is not f = 1
   const lleno = (i, j, k) => { if (!dentroCaja(i, j, k)) return false; return solo ? F(i, j, k) !== 1 && !VAC(i, j, k) : !VAC(i, j, k); };
-  const ez = dz / dx;
+  const ey = dy / dx, ez = dz / dx;
   const cy = Math.cos(C3.yaw), sy = Math.sin(C3.yaw), cp = Math.cos(C3.pitch), sp = Math.sin(C3.pitch);
-  const esc = C3.zoom * 0.85 * Math.min(W, 300) / Math.hypot(Nx, Ny, Nz * ez);
+  const esc = C3.zoom * 0.85 * Math.min(W, 300) / Math.hypot(Nx, Ny * ey, Nz * ez);
   const P = (x, y, z) => {           // world → screen (orthographic); z up
-    const X = x - Nx / 2, Y = y - Ny / 2, Z = (z - Nz / 2) * ez;
+    const X = x - Nx / 2, Y = (y - Ny / 2) * ey, Z = (z - Nz / 2) * ez;
     const x1 = cy * X - sy * Y, y1 = sy * X + cy * Y;              // rotation about z
     const y2 = cp * y1 - sp * Z, z2 = sp * y1 + cp * Z;            // tilt
     return [W / 2 + esc * x1, 150 - esc * z2, y2];                 // y2 = depth
@@ -908,7 +938,7 @@ function uniformeEnX() {
   return true;
 }
 function chequeos() {
-  const { Nx, Ny, Nz, margen, H, xir, dx } = S.caja;
+  const { Nx, Ny, Nz, margen, H, xir, dx, dy, dz } = S.caja;
   const { my, rz, mg, quitados, fsig, fpi, shunt, nvac, secDif, secVac } = contar();
   const uniX = quitados > 0 && uniformeEnX();
   const L = [];
@@ -936,7 +966,7 @@ function chequeos() {
   L.push([!shunt, shunt ? `a whole row with f &lt; 0.5 along x: normal path` : `no normal path from side to side`]);
   if (fsig > 0) L.push([false, `${fsig} node(s) with 0 &lt; f &lt; H: σ is normal there`]);
   if (fpi > 0) L.push([null, `${fpi} node(s) with 0 &lt; f &lt; H·(ξπ/ξσ)² = ${(H * xir * xir).toFixed(2)}: π is normal there, σ is not`]);
-  L.push([null, `ξπ = ${xir} ξσ = ${Math.round(xir / dx)} cells: details smaller than that are seen by σ, not by π`]);
+  L.push([null, `ξπ = ${xir} ξσ = ${[dx, dy, dz].map(h => (xir / h).toFixed(1)).join(" / ")} cells along x / y / z: details smaller than that are seen by σ, not by π`]);
   if (Nz <= 8) L.push([null, `Nz=${Nz}: only ${Nz} planes in z; a channel in z is a coarse step`]);
   $("checks").innerHTML = L.map(([ok, t]) =>
     `<div class="${ok === null ? "muted" : ok ? "good" : "bad"}">${ok === null ? "·" : ok ? "✓" : "✗"} ${t}</div>`).join("");
@@ -949,11 +979,11 @@ const TOOLS = [["lapiz", "pencil"], ["borrador", "eraser"], ["seleccionar", "sel
                ["cortes", "move cuts"]];
 function sincronizarCaja() {
   for (const k of Object.keys(S.caja)) $(k).value = S.caja[k];
-  const { Nx, Ny, Nz, dx, dz } = S.caja;
+  const { Nx, Ny, Nz, dx, dy, dz } = S.caja;
   $("kSlider").max = Nz - 1; $("jCorte").max = Ny - 1; $("iCorte").max = Nx - 1;
   S.k = Math.min(S.k, Nz - 1); S.jc = Math.min(S.jc, Ny - 1); S.ic = Math.min(S.ic, Nx - 1);
   $("kSlider").value = S.k; $("jCorte").value = S.jc; $("iCorte").value = S.ic;
-  $("cajaInfo").textContent = `sample ${((Nx - 1) * dx).toFixed(1)} × ${((Ny - 1) * dx).toFixed(1)} × ${((Nz - 1) * dz).toFixed(1)} ξσ between end nodes`;
+  $("cajaInfo").textContent = `nominal ${num(Nx * dx)} × ${num(Ny * dy)} × ${num(Nz * dz)} ξσ; ${((Nx - 1) * dx).toFixed(1)} × ${((Ny - 1) * dy).toFixed(1)} × ${((Nz - 1) * dz).toFixed(1)} ξσ between end nodes`;
 }
 function zTexto(z) { return Array.isArray(z) ? `[${z}]` : EN_Z[z] || z; }
 function pintarPaleta() {
@@ -1006,7 +1036,7 @@ function pintarLista() {
     const que = (e.vacuum ? "vacuum" : `f=${fDe(e)}`) + (e.material ? ` · material ${e.material}` : "") + (e.outside ? " outside (figure kept)" : "");
     const extra = e.tipo === "voxeles" ? `pencil layer (${S.vox.filter(c => c !== ".").length} voxels)` :
       e.tipo === "esfera" ? que : `along ${ax} · ${que} · ` + planosTexto(extension(e), ax);
-    const La = largo(ax), dA = ax === "z" ? S.caja.dz : S.caja.dx;
+    const La = largo(ax), dA = paso(ax);
     const zr = conZ ? rangoZ(extension(e), La) : null;
     const zCampos = conZ ? `<label>${ax}0<input type="number" step="${dA}" data-z="0" value="${Number.isFinite(zr[0]) ? +zr[0].toFixed(4) : 0}"></label><label>${ax}1<input type="number" step="${dA}" data-z="1" value="${Number.isFinite(zr[1]) ? +zr[1].toFixed(4) : +La.toFixed(4)}"></label><button data-a="zcara" title="give this figure the from/depth of the work face of its view">← work face</button><button data-a="todo" title="through the whole sample along its axis">through</button><label><input type="checkbox" data-b="outside"${e.outside ? " checked" : ""}> keep</label><label><input type="checkbox" data-b="vacuum"${e.vacuum ? " checked" : ""}> vacuum</label>` : "";
     d.innerHTML = `<div class="row"><b>${n + 1}. ${EN_TIPO[e.tipo] || e.tipo}</b>&nbsp;<span class="muted">${extra}</span>
@@ -1047,7 +1077,7 @@ function zNueva(prefijo, vw = "top") {
 // node planes k (0 = bottom) that a z specification covers: plane k sits at z = k dz
 // node planes along axis ax (0 = the first face) that an extent covers: plane n sits at n·d
 function planosZ(z, ax = "z") {
-  const c = S.caja, n = ax === "x" ? c.Nx : ax === "y" ? c.Ny : c.Nz, d = ax === "z" ? c.dz : c.dx;
+  const c = S.caja, n = ax === "x" ? c.Nx : ax === "y" ? c.Ny : c.Nz, d = paso(ax);
   const [z0, z1] = rangoZ(z, largo(ax)), ks = [];
   for (let k = 0; k < n; k++) if (z0 - TOL <= k * d && k * d <= z1 + TOL) ks.push(k);
   return ks;
@@ -1090,7 +1120,7 @@ function todo() {
   rasterizar(); leyendaMat(); medirVistas(); dibujarVista("top"); dibujarVista("xz"); dibujarVista("yz"); dibujar3D();
   chequeos(); pintarLista(); marcasCaras();
   $("kTxt").textContent = `k=${S.k} (z = ${(S.k * S.caja.dz).toFixed(2)} of ${((S.caja.Nz - 1) * S.caja.dz).toFixed(2)} ξσ)`;
-  $("jTxt").textContent = `j=${S.jc} (y = ${(S.jc * S.caja.dx).toFixed(2)} ξσ)`;
+  $("jTxt").textContent = `j=${S.jc} (y = ${(S.jc * S.caja.dy).toFixed(2)} ξσ)`;
   $("iTxt").textContent = `i=${S.ic} (x = ${(S.ic * S.caja.dx).toFixed(2)} ξσ)`;
   $("toml").value = aToml();
   $("snippet").textContent = `[geometry]\nGEOM_MODE = "CUSTOM"\ngeom_file = ${JSON.stringify($("nombre").value + ".toml")}`;
@@ -1101,12 +1131,12 @@ function capaLapiz() { if (!S.elems.some(e => e.tipo === "voxeles")) S.elems.uns
 function celdaDe(vw, ev) {
   const cv = $(vw), r = cv.getBoundingClientRect(), q = V[vw];
   const px = (ev.clientX - r.left) * cv.width / r.width, py = (ev.clientY - r.top) * cv.height / r.height;
-  return { px, py, u: Math.floor((px - q.ox) / q.cs), v: q.nv - 1 - Math.floor((py - q.oy) / q.cs) };
+  return { px, py, u: Math.floor((px - q.ox) / q.cu), v: q.nv - 1 - Math.floor((py - q.oy) / q.cv) };
 }
 // a point of view vw in ξσ: (x, y) on the top view, (x, z) on the front, (y, z) on the side
 function aFis(px, py, vw = "top") {
   const q = V[vw], [du, dv] = pasos(vw);
-  let X = ((px - q.ox - q.cs / 2) / q.cs) * du, Y = (q.nv - 1 - (py - q.oy - q.cs / 2) / q.cs) * dv;
+  let X = ((px - q.ox - q.cu / 2) / q.cu) * du, Y = (q.nv - 1 - (py - q.oy - q.cv / 2) / q.cv) * dv;
   if ($("snap").checked) { X = Math.round(X / (du / 2)) * (du / 2); Y = Math.round(Y / (dv / 2)) * (dv / 2); }
   return [X, Y];
 }
@@ -1131,7 +1161,7 @@ function figura(t, X0, Y0, X1, Y1, vw = "top") {
   const base = baseFigura(vw), conC = (e, a, b) => { ponerCentro(e, a, b); return e; };
   const r = Math.hypot(X1 - X0, Y1 - Y0);
   if (t === "esfera") {           // a ball centred where the drag starts; along the view's axis, at the middle of the extent
-    const ax = EJE_VISTA[vw], L = largo(ax), d = ax === "z" ? S.caja.dz : S.caja.dx;   // (from/depth of the work face, or the range)
+    const ax = EJE_VISTA[vw], L = largo(ax), d = paso(ax);   // (from/depth of the work face, or the range)
     const [a0, a1] = rangoZ(zNueva("d", vw), L);
     let m = (Math.max(a0, 0) + Math.min(a1, L)) / 2;
     if ($("snap").checked) m = Math.round(m / (d / 2)) * (d / 2);
@@ -1234,8 +1264,8 @@ window.addEventListener("mousemove", ev => {
     A.X = X; A.Y = Y; todo(); return;
   }
   A.prev = figura(A.t, A.X0, A.Y0, X, Y, vf); dibujarVista(vf);
-  { const e = A.prev, d = S.caja.dx, c = x => `${(+x).toFixed(2)} ξσ (${Math.round(Math.abs(x) / d)} cells)`;
-    msg(e.r !== undefined ? `radius ${c(e.r)}` : `width ${c(e.w)} × height ${c(e.h)}`); }
+  { const e = A.prev, [du, dv] = pasos(vf), c = (x, d) => `${(+x).toFixed(2)} ξσ (${(Math.abs(x) / d).toFixed(1)} cells)`;
+    msg(e.r !== undefined ? `radius ${(+e.r).toFixed(2)} ξσ` : `width ${c(e.w, du)} × height ${c(e.h, dv)}`); }
 });
 window.addEventListener("mouseup", ev => {
   const A = S.arr; S.arr = null; if (!A) return;
@@ -1302,12 +1332,12 @@ window.addEventListener("keydown", ev => {
   if (ev.key === "Enter") cerrarPoli();
   else if (ev.key === "Escape") { S.poli = null; S.arr = null; todo(); }
   else if (e && e.tipo !== "voxeles") {
-    const d = S.caja.dx;
+    const [du, dv] = pasos(vistaDe(e));
     if (ev.key === "Delete" || ev.key === "Backspace") accion(S.sel, "del");
     else if (ev.key === "r" || ev.key === "R") { guardarUndo(); e.rot = (e.rot || 0) + (ev.key === "r" ? 5 : -5); todo(); }
     else if (ev.key.startsWith("Arrow")) {
       ev.preventDefault(); guardarUndo();
-      const [mx, my] = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, d], ArrowDown: [0, -d] }[ev.key];
+      const [mx, my] = { ArrowLeft: [-du, 0], ArrowRight: [du, 0], ArrowUp: [0, dv], ArrowDown: [0, -dv] }[ev.key];
       if (e.puntos) e.puntos = e.puntos.map(p => [p[0] + mx, p[1] + my]);
       else if (e.tipo === "esfera") moverEsfera(e, "top", mx, my);
       else { const [a, b] = centro(e); ponerCentro(e, a + mx, b + my); }
@@ -1360,23 +1390,17 @@ $("bLosas").onclick = () => {
 };
 // a cable along the current: a disc on the y–z plane, through the whole length, kept, vacuum around it
 $("bCable").onclick = () => {
-  // centred on the mirror of the sample (y → Ny·dx − y, the one check_my_symmetry and _REF use), half a cell inside its faces
-  const c = S.caja, Wy = c.Ny * c.dx, Wz = c.Nz * c.dz;
+  // centred on the mirror of the sample (y → Ny·dy − y, the one check_my_symmetry and _REF use), half a cell inside its faces
+  const c = S.caja, Wy = c.Ny * c.dy, Wz = c.Nz * c.dz;
   guardarUndo();
-  S.elems.push({ tipo: "circulo", axis: "x", u: +(Wy / 2).toFixed(4), v: +(Wz / 2).toFixed(4), r: +(0.5 * Math.min(Wy, Wz) - c.dx / 2).toFixed(4),
+  S.elems.push({ tipo: "circulo", axis: "x", u: +(Wy / 2).toFixed(4), v: +(Wz / 2).toFixed(4), r: +(0.5 * Math.min(Wy, Wz) - Math.max(c.dy, c.dz) / 2).toFixed(4),
                  along: "todo", rot: 0, f: 0, outside: true, vacuum: true });
   S.sel = S.elems.length - 1; ponerCara("left");
   msg(`cable: a disc of radius ${S.elems[S.sel].r} ξσ on the y–z plane, through x, vacuum around it (edit it in the list)`);
 };
 function msg(t, mal) { $("msg").textContent = t; $("msg").className = mal ? "bad" : "good"; }
 function desdeDatos(d) {
-  const layers = d.shape || d.forma || d.elems || [];
-  const rectangular = e => e.dy != null && Number(e.dy) !== Number(e.dx ?? 0.5);
-  if ((d.caja && rectangular(d.caja)) ||
-      layers.some(e => ["voxels", "voxeles"].includes(e.type || e.tipo) && rectangular(e))) {
-    msg("This editor uses square x–y cells. Use the original voxel TOML with the solver for dx ≠ dy.", true);
-    return false;
-  }
+  try { d = normalizarDatos(d); } catch (e) { msg(e.message, true); return false; }
   guardarUndo(); aplicarDatos(d); sincronizarCaja(); pintarPaleta(); todo();
   return true;
 }

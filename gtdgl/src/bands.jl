@@ -50,6 +50,22 @@ end
     acc
 end
 
+# Mixed gradient on active edges: the diagonal is the sum of live incident
+# edges, not the rectangular degree. Shared with KA/CUDA to keep the stencil
+# and its arithmetic identical. dr already includes dt/(Gamma*h_axis^2).
+@inline _drag_masked(::Nothing,G,µ,Vx,Vy,Vz,τx,τy,τz,i,j,k,acc) = acc
+@inline function _drag_masked(dr::NTuple{N,NTuple{3,Float64}},G,µ,Vx,Vy,Vz,τx,τy,τz,i,j,k,acc) where N
+    @inbounds for ν in 1:N
+        ν == µ && continue
+        cx,cy,cz = dr[ν]; P=G[ν]; p=P[i,j,k]
+        ex=cx*(τx[i,j,k]*(Vx[i,j,k]*P[i+1,j,k]-p)+τx[i-1,j,k]*(conj(Vx[i-1,j,k])*P[i-1,j,k]-p))
+        ey=cy*(τy[i,j,k]*(Vy[i,j,k]*P[i,j+1,k]-p)+τy[i,j-1,k]*(conj(Vy[i,j-1,k])*P[i,j-1,k]-p))
+        ez=cz*(τz[i,j,k]*(Vz[i,j,k]*P[i,j,k+1]-p)+τz[i,j,k-1]*(conj(Vz[i,j,k-1])*P[i,j,k-1]-p))
+        acc += (ex+ey)+ez
+    end
+    acc
+end
+
 # Material per region (materials.jl): `mt` is nothing (one material: the coefficients of cf) or (mat, MatCoef, ρ) of the band.
 @inline _coefs(::Nothing, cf::BandCoef, i, j, k) = (cf.kx, cf.ky, cf.kz, cf.c, cf.ε, cf.β, cf.cpl, cf.γ2)
 @inline function _coefs(mt::Tuple, cf::BandCoef, i, j, k)
@@ -98,11 +114,11 @@ end
 
 # The row of a sculpted sample: a vacuum node stays at Ψ = 0, and each neighbour enters with the
 # mask of its link (τ = 0 across the free surface: the zero-flux condition, as the Neumann ghost of a
-# face gives).  No drag and no heat field here (the Stepper refuses them with vacuum).
+# face gives).  No heat field here (its diffusion still assumes a full box).
 # With materials, τ is the band's ρ (τ times the weight of the link) and the coefficients are the node's.
 @inline function _band_row_vac!(D::A3c, S::A3c, G::NTuple{N,A3c}, µ::Int, Vx, Vy, Vz,
                                 cf::BandCoef{N}, f::A3r, hard::Bool, vac::BitArray{3}, τx::A3r, τy::A3r, τz::A3r,
-                                x1::Int, x2::Int, j::Int, k::Int, mt=nothing, rk::Bool=false) where N
+                                x1::Int, x2::Int, j::Int, k::Int, mt=nothing, rk::Bool=false, dr=nothing) where N
     # one material: the coefficients of cf, read once per row (with materials, per node below)
     kx, ky, kz, c, ε, β, cpl, γ2 = cf.kx, cf.ky, cf.kz, cf.c, cf.ε, cf.β, cf.cpl, cf.γ2
     @inbounds for i in x1+1:x2
@@ -120,6 +136,7 @@ end
             ν == µ && continue
             acc += cpl[ν]*G[ν][i,j,k]
         end
+        acc = _drag_masked(dr,G,µ,Vx,Vy,Vz,τx,τy,τz,i,j,k,acc)
         D[i,j,k] = γ2 > 0 ? (rk ? kwt_update_rot(g, acc - g, γ2) : kwt_update(g, acc - g, γ2)) : acc
     end
     nothing
@@ -186,7 +203,7 @@ function _band_pass!(D::A3c, S::A3c, s::State{N}, µ::Int, Vx, Vy, Vz, cf::BandC
         end
     else
         _rows(gr.y1+1:gr.y2, gr.z1+1:gr.z2, st.threads) do j, k
-            _band_row_vac!(D, S, G, µ, Vx, Vy, Vz, cf, f, hard, mk.vac, mk.τx, mk.τy, mk.τz, gr.x1, gr.x2, j, k, nothing, rk)
+            _band_row_vac!(D, S, G, µ, Vx, Vy, Vz, cf, f, hard, mk.vac, mk.τx, mk.τy, mk.τz, gr.x1, gr.x2, j, k, nothing, rk, dr)
         end
     end
     D

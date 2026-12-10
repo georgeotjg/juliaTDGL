@@ -393,9 +393,10 @@ function _qpN_turn!(g::GState{N}, gs) where N
 end
 
 # ---------------------------------------------------------------------------
-#  the open boundary (openbc.jl): the CPU OpenBC keeps the clock and the ramp (old, new: the checkpoints hold them); every
-#  `every` steps h is brought to the host and h_δ recomputed there by the CPU code's functions (its FFT and its bits), then
-#  old and new go to the device, where every step adds the ramp to the faces after the bar field (_open_add!)
+#  The shared OpenBC keeps the clock and serializable ramp. GOpen below retains
+#  the host FFT path (KA-CPU and controlled comparisons). The optional CUDA
+#  extension replaces _make_open with device convolution and syncs the ramp
+#  at cycle boundaries. Both use the same interpolation in _open_add!.
 # ---------------------------------------------------------------------------
 struct GOpen{R}
     ob::TDGL.OpenBC
@@ -404,8 +405,11 @@ struct GOpen{R}
 end
 GOpen(backend, ob) = GOpen(ob, map(x -> _dev(backend, x), ob.old), map(x -> _dev(backend, x), ob.new),
                            map(similar, ob.old))
-function _open_up!(gs)
-    o = gs.open
+_make_open(backend, ob) = GOpen(backend, ob)
+_open_up!(gs) = _open_up!(gs.open, gs)
+_open_down!(gs) = _open_down!(gs.open, gs)
+_open_down!(o, gs) = nothing
+function _open_up!(o::GOpen, gs)
     for c in 1:3; copyto!(o.old[c], o.ob.old[c]); copyto!(o.new[c], o.ob.new[c]); end
 end
 # _delta_current! of openbc.jl on host arrays of h (its body)
@@ -425,8 +429,9 @@ function _delta_current_h!(ob, hx, hy, hz, gr, κ2::Float64, HJ::Float64)
     ob
 end
 # open_update!: the clock, and the recomputation every `every` steps (with h of the device)
-function _open_update!(g::GState, gs, HJ::Float64)
-    o = gs.open; ob = o.ob; gr = gs.st.grid
+_open_update!(g::GState, gs, HJ::Float64) = _open_update!(gs.open, g, gs, HJ)
+function _open_update!(o::GOpen, g::GState, gs, HJ::Float64)
+    ob = o.ob; gr = gs.st.grid
     first = ob.count < 0
     ob.count += 1
     if ob.count >= ob.every || first

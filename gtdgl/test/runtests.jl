@@ -12,6 +12,8 @@ using Test, TDGL
     include("test_link_rotations.jl")
     include("test_physics.jl")
     include("test_drag_qp.jl")
+    include("test_qp_islands.jl")
+    include("test_drag_vacuum.jl")
     include("test_heat_qp.jl")
     include("test_regional_joule.jl")
     include("test_pcg_zero_rhs.jl")

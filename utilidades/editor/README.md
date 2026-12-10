@@ -8,6 +8,12 @@ Opens `http://127.0.0.1:8765/`. Saves to `utilidades/shapes/<name>.toml`; if the
 name exists, the previous version is moved to `trash_/shapes/`.
 
 - The box is the sample (it starts full). Each voxel is a mesh node.
+  Set independent `dx`, `dy`, `dz` in Box. The three views and 3D preview
+  use physical aspect ratios; sample cell lengths are `Nx*dx`, `Ny*dy`, `Nz*dz`.
+  The editable nodes span `0:(N-1)*h`; the solver supplies its boundary ghosts.
+  Voxel files without `dy` retain the legacy value `dy = dx`. A raw voxel
+  file can be imported without editor metadata; multiple voxel layers must
+  share a grid.
 - Three editable views: top (a z plane), front (x–z cut) and side (y–z cut).
   Right click on a view moves the cuts there; `[` `]` change the z plane.
 - Left panel, pinned while the views scroll: tabs Draw (work face, tools and
@@ -132,7 +138,7 @@ julia --project=gtdgl gtdgl/scripts/run.jl utilidades/shapes/x_run.toml --dir ut
 
 The editor saves the run TOML alongside its shape. Launch that TOML with the l key in the TUI. The run keeps a copy of the relative shape file alongside its configuration.
 
-The file is in units of ξσ: Julia rasterises it with the dx of the run
+The file is in units of ξσ: Julia rasterises it with the dx, dy and dz of the run
 (`src/shapes.jl`). Checked:
 - the editor preview and Julia give the same nodes, also with voxels painted
   on the three views, and with figures drawn on the side and front views, kept
@@ -149,3 +155,19 @@ The file is in units of ξσ: Julia rasterises it with the dx of the run
 
 Note: the catalogue `FGRAD_REF` is not the exact mirror of FGRAD (504 interior
 nodes); the catalogue is kept as it is.
+
+## Rectangular-grid regression
+
+With Node.js (global WebSocket), Chrome and Julia available, start the server
+with `--no-browser --port 18765` in an isolated copy of the software tree.
+The test writes a shape there through the server. Then, from the software root:
+
+```sh
+mkdir -p editor-test
+node utilidades/editor/test_rectangular.mjs editor-test http://127.0.0.1:18765/
+OPENBLAS_NUM_THREADS=1 julia --project=gtdgl utilidades/editor/test_rectangular.jl editor-test
+```
+
+This checks all six painting faces, physical aspect ratios, TOML/voxel round trips,
+legacy spacing, undo/redo and agreement with the Julia rasterizer and vacuum links.
+Use a new output directory for each run (Chrome uses its own isolated profile).

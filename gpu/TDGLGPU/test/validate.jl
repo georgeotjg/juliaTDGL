@@ -42,6 +42,12 @@ end
 module DragExchangeChecks
 include("test_drag_exchange.jl")
 end
+module CutEdgeDrag
+include("test_drag_vacuum.jl")
+end
+module DeviceOpenBoundary
+include("test_open_device.jl")
+end
 module CheckpointContinuation
 include("test_resume.jl")
 end

@@ -303,11 +303,11 @@ function free_energy(s::State{N}, st::Stepper{N}) where N
                 if st.dragν !== nothing && st.dragν[µ][ν] != 0
                     Q = s.G[ν]
                     weight = 2 * st.dragν[µ][ν] * dV
-                    i < x2 && (F += weight * real(conj(s.Vx[i,j,k]*G[i+1,j,k] - G[i,j,k]) *
+                    i < x2 && (F += (weight * mk.τx[i,j,k]) * real(conj(s.Vx[i,j,k]*G[i+1,j,k] - G[i,j,k]) *
                                                         (s.Vx[i,j,k]*Q[i+1,j,k] - Q[i,j,k])) / dx^2)
-                    j < y2 && (F += weight * real(conj(s.Vy[i,j,k]*G[i,j+1,k] - G[i,j,k]) *
+                    j < y2 && (F += (weight * mk.τy[i,j,k]) * real(conj(s.Vy[i,j,k]*G[i,j+1,k] - G[i,j,k]) *
                                                         (s.Vy[i,j,k]*Q[i,j+1,k] - Q[i,j,k])) / dy^2)
-                    k < z2 && (F += weight * real(conj(s.Vz[i,j,k]*G[i,j,k+1] - G[i,j,k]) *
+                    k < z2 && (F += (weight * mk.τz[i,j,k]) * real(conj(s.Vz[i,j,k]*G[i,j,k+1] - G[i,j,k]) *
                                                         (s.Vz[i,j,k]*Q[i,j,k+1] - Q[i,j,k])) / dz^2)
                 end
             end

@@ -15,7 +15,8 @@
 #  Implemented: N bands, Euler/RKL/RKC, KWT, rotating frame, implicit/explicit field, insulating PCG (including its fast
 #  and Float32 preconditioner paths), sculpted vacuum, regional materials, heat, drag, thermal noise (also KWT/SK-ROCK
 #  and regional materials), and two or N normal fluids. CPU configuration restrictions still apply (for example N normal
-#  fluids with materials and drag with materials). The open boundary recomputes its FFT on the host and ramps on device.
+#  fluids with materials and drag with materials). CUDA evaluates the open-boundary FFT on device; KA-CPU uses FFTW.
+#  The open-boundary clock and ramp levels are synchronized at cycle boundaries for checkpoint continuation.
 #  The ladder hook accelerates cycles; direct calls to TDGL.step! (including delay confirmation) remain on the CPU.
 #  Implementation coverage is distinct from device validation: test/validate.jl records cases, backend and tolerances.
 # ============================================================================

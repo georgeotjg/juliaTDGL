@@ -128,6 +128,65 @@ struct QPVar
     σ::Array{Float64,3}             # nodal resistivity denominator for half-link heat
 end
 
+# A cut conductor needs either a reservoir or positive interband relaxation in
+# each connected component of the relative-potential problem. Otherwise its
+# constant mode is undetermined (and a nonzero mean source is incompatible).
+function _qp_check_reference(ps::QPSolve, λ::Real, var::Union{Nothing,QPVar}=nothing)
+    var === nothing && (ps.cond === nothing || λ > 0) && return nothing
+    sz = size(ps.r)
+    free(I) = var === nothing ? ps.cond[I] : var.typ[I] == 1
+    seen = falses(sz)
+    queue = CartesianIndex{3}[]
+    for seed in CartesianIndices(seen)
+        (seen[seed] || !free(seed)) && continue
+        empty!(queue); push!(queue,seed); seen[seed] = true
+        anchored = false; head = 1
+        while head <= length(queue)
+            I = queue[head]; head += 1
+            anchored |= var === nothing ? λ > 0 : var.λ[I] > 0
+            for axis in 1:3, sign in (-1,1)
+                offset = CartesianIndex(ntuple(a -> a == axis ? sign : 0, 3))
+                J = I + offset
+                # cx includes the reservoir edges; cy and cz join unknowns.
+                coeff = if var === nothing
+                    1.0
+                elseif axis == 1
+                    var.cx[I + (sign == 1 ? offset : CartesianIndex(0,0,0))]
+                elseif checkbounds(Bool,seen,J)
+                    links = axis == 2 ? var.cy : var.cz
+                    links[sign == 1 ? I : J]
+                else
+                    0.0
+                end
+                coeff > 0 || continue
+                if !checkbounds(Bool,seen,J)
+                    anchored |= axis == 1
+                elseif var !== nothing && var.typ[J] == 2
+                    anchored = true
+                elseif free(J) && !seen[J]
+                    seen[J] = true; push!(queue,J)
+                end
+            end
+        end
+        anchored || throw(ArgumentError("qp_exchange: isolated conducting component ($(length(queue)) nodes) " *
+            "has no reservoir or positive interband relaxation; its relative electric potential is undetermined. " *
+            "Connect it to a reservoir or supply a physically justified positive QP exchange rate."))
+    end
+    nothing
+end
+
+# Connectivity of the exchange graph, without classifying small positive rates
+# as zero by an arbitrary eigenvalue tolerance.
+function _qp_exchange_connected(G)
+    n = size(G,1); seen = falses(n); seen[1] = true; queue = [1]
+    for i in queue, j in 1:n
+        if G[i,j] > 0 && !seen[j]
+            seen[j] = true; push!(queue,j)
+        end
+    end
+    all(seen)
+end
+
 struct QPExchange
     ν::Float64                     # quasiparticle exchange rate σ → π [1/t_GL]
     s::NTuple{2,Float64}           # share of σn of each band's normal fluid
@@ -185,8 +244,10 @@ function QPExchange(md::Model{N}, gr::Grid; ν::Real, split=nothing, conductor::
     Vz, Wz, ez = _lap1d(length(kr), dz, false)
     sz = (Nx + 1, Ny + 1, Nz + 1); su = (Nx - 1, length(jr), length(kr))
     var = mt === nothing ? nothing : _qp_var(md, gr, mt, mk, s, split, Float64(ν), rates, jr, kr, cond)
+    ps = QPSolve(gr, jr, kr, cond)
+    _qp_check_reference(ps, G * (1 / s[1] + 1 / s[2]), var)
     QPExchange(Float64(ν), s, G, G * (1 / s[1] + 1 / s[2]), md.σn, Vx, Wx, ex, Vy, Wy, ey, Vz, Wz, ez,
-               zeros(sz), zeros(su), zeros(su), zeros(su), QPSolve(gr, jr, kr, cond), var)
+               zeros(sz), zeros(su), zeros(su), zeros(su), ps, var)
 end
 
 # The coefficients of the δ equation per node and link with materials; nothing when they are those of the first material
@@ -502,9 +563,11 @@ function QPExchangeN(md::Model{N}, gr::Grid; ν::AbstractMatrix, split=nothing, 
     Vy, Wy, ey = _lap1d(length(jr), dy, false)
     Vz, Wz, ez = _lap1d(length(kr), dz, false)
     sz = (Nx + 1, Ny + 1, Nz + 1); su = (Nx - 1, length(jr), length(kr))
+    ps = QPSolve(gr, jr, kr, cond)
+    _qp_exchange_connected(G) || _qp_check_reference(ps, 0.0)
     QPExchangeN{N}(Float64.(collect(ν)), s, Q ./ rs, transpose(Q) .* rs', max.(E.values, 0.0), md.σn,
                    Vx, Wx, ex, Vy, Wy, ey, Vz, Wz, ez, ntuple(_ -> zeros(sz), N), ntuple(_ -> zeros(su), N),
-                   ntuple(_ -> zeros(su), N), zeros(su), zeros(su), G, QPSolve(gr, jr, kr, cond))
+                   ntuple(_ -> zeros(su), N), zeros(su), zeros(su), G, ps)
 end
 
 function qp_potential!(qx::QPExchangeN{N}, s, st) where N

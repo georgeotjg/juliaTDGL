@@ -146,15 +146,28 @@ function _band_stage_responses(z::Float64, s::Int, n::Int, kc::Union{Nothing,RKC
     end
 end
 
+# Gershgorin bound of the covariant cut-edge Laplacian, per direction.
+# Removing an edge lowers the degree; its phase cannot increase the bound.
+function _drag_laplacian_bounds(gr::Grid, mk)
+    h = (gr.dx,gr.dy,gr.dz)
+    (mk === nothing || mk.vac === nothing) && return ntuple(a -> 4/h[a]^2,3)
+    links = (mk.τx,mk.τy,mk.τz)
+    nodes = CartesianIndices((gr.x1+1:gr.x2,gr.y1+1:gr.y2,gr.z1+1:gr.z2))
+    ntuple(3) do a
+        e=CartesianIndex(ntuple(b -> b==a ? 1 : 0,3))
+        2maximum((links[a][I]+links[a][I-e] for I in nodes);init=0.)/h[a]^2
+    end
+end
+
 # Maximum spectral radius of the (N+1)×(N+1) gauge-invariant companion amplification matrix M(k²)
 # on (ψ_1..ψ_N, Δχ^n) with ψ_µ = φ_µ - χ, coupling interband drag νm, KWT phase mobility,
 # explicit longitudinal Ampère supercurrent, and stage link extrapolation (`extrap`).
 function _drag_spectral_radius(md::Model{N}, gr::Grid, νm::Matrix{Float64}, dt::Float64,
-                               stg::NTuple{N,Int}, nsub::NTuple{N,Int}, rkcc, extrap::Bool) where N
+                               stg::NTuple{N,Int}, nsub::NTuple{N,Int}, rkcc, extrap::Bool, mk=nothing) where N
     bands = md.bands
     P2 = _psi2_bound(md); P = sqrt.(P2)
     u = ntuple(µ -> sqrt(1 + bands[µ].γkwt^2 * P2[µ]), N)
-    kx2m = 4 / gr.dx^2; ky2m = 4 / gr.dy^2; kz2m = 4 / gr.dz^2
+    kx2m,ky2m,kz2m = _drag_laplacian_bounds(gr,mk)
     M = zeros(Float64, N + 1, N + 1)
     ρmax = 0.0
     rays = ((kx2m, ky2m, kz2m), (kx2m, 0.0, 0.0), (0.0, ky2m, 0.0), (0.0, 0.0, kz2m))
@@ -163,6 +176,7 @@ function _drag_spectral_radius(md::Model{N}, gr::Grid, νm::Matrix{Float64}, dt:
             f = q / 160.0
             kx2, ky2, kz2 = f * rxm, f * rym, f * rzm
             ktot = kx2 + ky2 + kz2
+            ktot == 0 && continue
             g_ray = ntuple(µ -> (stiffness(bands[µ], 1) * kx2 + stiffness(bands[µ], 2) * ky2 +
                                  stiffness(bands[µ], 3) * kz2) / ktot, N)
             J = ntuple(ν -> (dt / md.σn) * (g_ray[ν] * P2[ν] +
@@ -191,6 +205,28 @@ function _drag_spectral_radius(md::Model{N}, gr::Grid, νm::Matrix{Float64}, dt:
     end
     ρmax
 end
+
+# Conservative bound on the homogeneous two-fluid relative-phase relaxation.
+# In phase variables weighted by sqrt(s), conversion has the positive blocks
+# B(k)=diag(P) K(k) diag(P)+L_gamma. The inverse QP operator is
+# (sigma_n k²+lambda0)^-1. Dirichlet contacts give k² >= kD²;
+# max_axis ||S^-1/2 diag(P) K_axis diag(P) S^-1/2||/sigma_n
+# + ||S^-1/2 L_|gamma| S^-1/2||/(sigma_n kD²+lambda0) bounds it.
+# This is a rejection guard, not a proof of the nonlinear/noisy split's accuracy.
+function _qp_phase_rate_bound(md::Model{2}, gr::Grid, q::QPExchange, νm)
+    (q.ps.cond !== nothing || q.var !== nothing) && return nothing
+    P = sqrt.(_psi2_bound(md)); rs = sqrt.(collect(q.s))
+    diffusion = maximum(1:3) do axis
+        B = [i == j ? P[i]^2*stiffness(md.bands[i],axis) :
+             (νm === nothing ? 0.0 : abs(νm[i,j])*P[i]*P[j]) for i in 1:2,j in 1:2]
+        eigmax(Symmetric(B ./ (rs*rs'))) / md.σn
+    end
+    j = abs(md.γ[1][2])*P[1]*P[2]
+    josephson = j*(1/q.s[1]+1/q.s[2])
+    kD2 = 4sinpi(1/(2gr.Nx))^2/gr.dx^2
+    diffusion + josephson/(md.σn*kD2+q.λ0)
+end
+_qp_phase_rate_bound(md, gr, q, νm) = nothing
 
 # The stability bounds of the bands of one model (bb0 without KWT, bbk with it) and the stiffness sum of the supercurrent bound.
 function _band_bounds(md::Model{N}, gr::Grid, l::Float64; present::NTuple{N,Bool}=ntuple(_ -> true, N)) where N
@@ -441,7 +477,7 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
     if νm !== nothing && !kwt && all(isone, nsub) &&
             (!rkl || rkl_margin * dt <= 0.99 * minimum(bbk) * (1 + 1e-12)) &&
             any(i != j && !iszero(νm[i,j]) for i in 1:N, j in 1:N)
-        k2max = 4 * (1/gr.dx^2 + 1/gr.dy^2 + 1/gr.dz^2)
+        k2max = mk.vac === nothing ? 4 * (1/gr.dx^2 + 1/gr.dy^2 + 1/gr.dz^2) : sum(_drag_laplacian_bounds(gr,mk))
         rate = maximum(1:N) do i
             cross = sum((k2max * abs(νm[i,j]) + abs(md.γ[i][j]) for j in 1:N if i != j); init=0.0)
             2/bb0[i] + cross/bands[i].Γ
@@ -487,7 +523,7 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
     # Coupled spectral stability guard for interband drag under RKC, RKL, KWT or multirate substeps:
     # interior negative extrema of R_µ(z) amplify antisymmetric phase modes when α = |ν|/√(g_i g_j) exceeds (1−|r|)/(1+|r|).
     if νm !== nothing && any(i != j && !iszero(νm[i,j]) for i in 1:N, j in 1:N)
-        ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap)
+        ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap, mk)
         if ρ_drag > 1.0 + 1e-6
             αmax = maximum(abs(νm[i,j]) / sqrt(stiffness(bands[i], ax) * stiffness(bands[j], ax))
                            for ax in 1:3, i in 1:N, j in 1:N if i != j)
@@ -498,14 +534,14 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
                 ε_drag = clamp(max(ε_drag, 0.6 * acosh((1 + αc) / max(1 - αc, 0.02))^2), ε_drag, 16.0)
                 force_rkc = true
                 stg, usec, skb, nsub, rkcc = _plan_stages(dt, ε_drag, true, nsub)
-                ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap)
+                ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap, mk)
             end
             if ρ_drag > 1.0 + 1e-6
                 target_ρ = 1.0 + 1e-6   # physical neutral modes can have unit gain
                 for _ in 1:48
                     dt *= 0.85
                     stg, usec, skb, nsub, rkcc = _plan_stages(dt, ε_drag, force_rkc, nsub)
-                    ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap)
+                    ρ_drag = _drag_spectral_radius(md, gr, νm, dt, stg, nsub, rkcc, extrap, mk)
                     ρ_drag <= target_ρ && break
                 end
                 ρ_drag <= target_ρ || error("the sampled coupled drag modes remain unstable after step reduction")
@@ -550,7 +586,6 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
     if sculpted
         pad || error("a sculpted sample (a shape with vacuum) needs the insulating padding: σvac (sigma_vac in [scheme]) below σn")
         heat === nothing || error("a sculpted sample: not with the heat model yet (its diffusion does not see the free surface)")
-        drag === nothing || error("a sculpted sample: not with the drag yet (its stencil does not see the free surface)")
         Symbol(selffield_bc) in (:bar, :open) || error("a sculpted sample needs selffield_bc = :bar or :open")
     end
     D = σvar ? material_conductivity(gr, mk, mats, pad ? Float64(σvac) : nothing, md.σn; cond=sculpted ? conducting_nodes(gr, mk) : nothing) :
@@ -586,6 +621,13 @@ function Stepper(md::Model{N}, gr::Grid, mk::Masks; implicit::Bool=true,
           qp_exchange isa Real ? QPExchange(md, gr; ν=qp_exchange, split=qp_split, conductor=pad, cond=qcond, mt=mt, mk=mk,
                                             rates=qp_rates) :
           QPExchangeN(md, gr; ν=qp_exchange, split=qp_split, conductor=pad, cond=qcond)
+    qp_rate = _qp_phase_rate_bound(md, gr, qpx, νm)
+    if qp_rate !== nothing && dt*qp_rate > 1.0
+        throw(ArgumentError("qp_exchange: timestep exceeds the conservative relative-phase bound " *
+            "(dt*rate=$(dt*qp_rate), limit 1). Reduce dt_scale to at most " *
+            "$(0.99*dt_scale/(dt*qp_rate)) and check timestep convergence; long contacts and weak " *
+            "QP exchange can make Josephson conversion stiff."))
+    end
     noise_field && noise === nothing && error("noise_field needs noise = T̃ (the same bath for Ψ and A)")
     # the heat source is the dissipation Γ|∂ₜΨ|² + σ|E|² of the step, and with noise it counts the Langevin kicks (∝ T̃/dt): a sample
     # in equilibrium heats by itself, more at a smaller step; a fluctuating heat model

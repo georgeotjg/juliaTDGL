@@ -195,11 +195,12 @@ The configuration rejects combinations for which the corresponding discretizatio
 - Thermal noise cannot be combined with the heat model. Noise on a KWT band is rejected if that band uses RKL stages;
   RKC and Euler substeps are supported, with Euler warning about equilibrium bias for stiff bands. `noise_field` also
   requires the order-parameter noise amplitude.
-- Sculpted vacuum requires insulating padding and a `:bar` or `:open` boundary; heat, drag and `:slab` are excluded.
+- Sculpted vacuum requires insulating padding and a `:bar` or `:open` boundary; heat and `:slab` are excluded. Monomaterial drag uses the active link graph, including cut links at the vacuum surface.
 - For interband drag, the gradient matrix on each axis must be positive semidefinite. Its diagonal is the band stiffness on that axis and its off-diagonal entries are the supplied drag coefficients. For two bands this requires |ν| ≤ √(g₁g₂) on every axis. At equality a gradient mode has zero stiffness.
 - Regional materials cannot be combined with drag or the matrix form of N normal fluids. The scalar two-band exchange
   is supported, with a consistent conductivity split. Materials share the global number of bands, κ and reference
   temperature; an absent band can be specified in a secondary material. Transparency matrices are symmetric in (0, 1].
+- Each disconnected QP conducting component needs a reservoir or a positive exchange reference for its relative potential. A component with neither is rejected, rather than passed to a singular CG solve. Homogeneous two-fluid runs also check the Josephson/QP phase rate against the requested step; reduce `dt_scale` if the constructor reports this limit. The check does not certify arbitrary nonlinear, regional or stochastic trajectories.
 - The implicit field solver and the open boundary accept independent positive spacings along the three axes. The rotating frame requires extrapolation.
 
 These guards apply before selecting the CPU or GPU backend; implementation coverage does not certify every parameter
@@ -305,8 +306,9 @@ A rung of 1600 t_GL is about two minutes without KWT. What it costs in accuracy:
   set by the smooth fields of the vacuum, which no cheap preconditioner removes, so a thinner padding is faster (buf 1 against 2:
   the same brackets on the notched nanowire, the flowing voltages 2–7 % higher: quote the padding with a voltage).
 - **Optional GPU backend.** [TDGLGPU](../gpu/TDGLGPU/README.md) accelerates ladder cycles using KernelAbstractions
-  and CUDA. Install CUDA separately. Measurements, checkpoints, direct `step!` calls, open-boundary FFTs and random draws
-  remain on the host. CPU-backend agreement and actual CUDA validation are separate checks; see the package README.
+  and CUDA. Install CUDA separately. Measurements, checkpoints, direct `step!` calls and random draws
+  remain on the host. CUDA evaluates open-boundary convolutions in VRAM with CUFFT; KA-CPU uses FFTW.
+  CPU-backend agreement and actual CUDA validation are separate checks; see the package README.
   `--require-gpu` rejects an unsupported ladder stepper instead of CPU fallback. Checkpoints contain link angles. KA-CPU reconstructs both link levels with its device kernel. Exact restart comparisons cover the tested cases.
 - **Replaying buffered rungs.** `confirm_replay = true` in `[protocol]` saves the field PCG warm start and the
   random stream of each buffered silent rung when delay confirmation is enabled. This adds up to two PCG
@@ -325,3 +327,23 @@ The preprint's simulations used software tag `v1.0.0`. Cite the software version
 ## License
 
 MIT. The code started from a short one-band TDGL script provided by J. Barba-Ortega (Universidad Nacional de Colombia).
+
+<!-- open-ladder-profile:start -->
+## Open-boundary ladder timing
+
+A Tesla T4 executed six prescribed current rungs on a 120×60×30 two-band WEDGE sample with Float64 PCG, J = ±0.15, ±0.45, ±0.75, and 6,144 GPU steps per pass. Open-boundary updates occur every 1 time unit; JLD2 states are written for both polarities. Both columns use GPU time stepping; only the open-boundary path changes. The legacy FFTW route is measured on the same sources as CUFFT. A separate pass without stage timers gives a whole-ladder speedup of 1.147×. The largest normalized difference in scalar state diagnostics and fixed samples is 5.05e-13; the largest voltage difference is 1.29e-14.
+
+| Measured wall time (s) | FFTW on CPU | CUFFT in VRAM |
+|---|---:|---:|
+| GPU steps, excluding open refresh | 192.173 | 195.347 |
+| Open-boundary calculation | 40.966 | 1.959 |
+| Transfers inside open refresh | 0.746 | 0.000 |
+| Cycle-level transfers | 17.675 | 19.137 |
+| Checkpoint and log writes | 16.503 | 14.740 |
+| Device setup | 0.147 | 0.820 |
+| Other host work and overhead | 15.480 | 16.921 |
+| Instrumented total | 283.689 | 248.925 |
+| Total without stage instrumentation | 284.881 | 248.352 |
+
+Only scalar state diagnostics and fixed samples were downloaded for CUFFT; this ladder comparison does not bound the full pointwise field error. The separate 114-control boundary test provides that earlier field-parity evidence. These are single matched passes after warm-up, not a statistical speedup estimate. The FFTW and CUFFT passes used separate Tesla T4 allocations after the first session expired; host and allocation variability also affect the wall-time comparison. The six rungs reach the configured cycle cap; they measure complete protocol execution, not converged critical currents. Timings include measurement and checkpoint costs, but exclude installation, warm-up and the verified downloads between passes. The instrumented rows are disjoint; their sum gives the instrumented total. The second total is a separate execution and need not exceed the first. CUFFT removes the full-field transfers inside a boundary refresh; cycle-level transfers, host observables and checkpoint writes remain.
+<!-- open-ladder-profile:end -->

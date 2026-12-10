@@ -9,6 +9,7 @@ STOP.txt
 # Editor backups
 trash_/
 # Julia
+/utilidades/tui/Manifest.toml
 *.jl.cov
 *.jl.*.cov
 *.jl.mem

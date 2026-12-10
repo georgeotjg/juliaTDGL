@@ -28,9 +28,10 @@ end
     GPUStepper(st, backend) -> GPUStepper
 
 The device arrays of the step of `st` on `backend` (`CUDABackend()`, `CPU()`, …).  Errors when `st` has an option this
-version does not run (`supported`).
+version does not run (`supported`). `open_on_device=false` retains the host FFT path
+for controlled comparisons; the default selects CUFFT when CUDA is available.
 """
-function GPUStepper(st::Stepper{N}, backend) where N
+function GPUStepper(st::Stepper{N}, backend; open_on_device::Bool=true) where N
     ok, why = supported(st)
     ok || error("TDGLGPU does not run $why yet (the CPU step does: TDGL.step!)")
     mk = st.masks; ws = st.ws
@@ -42,7 +43,7 @@ function GPUStepper(st::Stepper{N}, backend) where N
     θ = st.heat === nothing ? nothing : _dev(backend, st.heat.θ)
     nz = st.noise === nothing ? nothing : GNoise(backend, st)
     qp = st.qpx === nothing ? nothing : st.qpx isa TDGL.QPExchange ? GQP(backend, st.qpx, st.mt) : GQPN(backend, st.qpx)
-    ob = st.open === nothing ? nothing : GOpen(backend, st.open)
+    ob = st.open === nothing ? nothing : open_on_device ? _make_open(backend, st.open) : GOpen(backend, st.open)
     GPUStepper{N,typeof(backend),typeof(_dev(backend, ws.W)),typeof(_dev(backend, mk.f)),typeof(sep),typeof(D),typeof(bar),typeof(vac),typeof(mat),typeof(θ),typeof(nz),typeof(qp),typeof(ob)}(
         st, backend, _dev(backend, mk.f), _dev(backend, mk.τx), _dev(backend, mk.τy), _dev(backend, mk.τz),
         _dev(backend, ws.W), _dev(backend, ws.W2), ntuple(q -> _dev(backend, ws.L[q]), 6),
@@ -108,7 +109,7 @@ end
 # _band_row_vac!: a sculpted sample; a vacuum node stays at Ψ = 0 and each neighbour enters with the mask of its link
 @kernel function _band_vac_kernel!(D, @Const(S), G, µ::Int, @Const(Vx), @Const(Vy), @Const(Vz), cf::BandCoef{N},
                                    @Const(f), hard::Bool, @Const(vac), @Const(τx), @Const(τy), @Const(τz),
-                                   x1::Int, y1::Int, z1::Int, rk::Bool) where N
+                                   x1::Int, y1::Int, z1::Int, rk::Bool, dr) where N
     I = @index(Global, NTuple)
     i = x1 + I[1]; j = y1 + I[2]; k = z1 + I[3]
     kx, ky, kz, c, ε, β, cpl, γ2 = cf.kx, cf.ky, cf.kz, cf.c, cf.ε, cf.β, cf.cpl, cf.γ2
@@ -124,6 +125,7 @@ end
             for ν in 1:N
                 ν == µ || (acc += cpl[ν]*G[ν][i,j,k])
             end
+            acc = TDGL._drag_masked(dr,G,µ,Vx,Vy,Vz,τx,τy,τz,i,j,k,acc)
             D[i,j,k] = γ2 > 0 ? (rk ? TDGL.kwt_update_rot(g, acc - g, γ2) : TDGL.kwt_update(g, acc - g, γ2)) : acc
         end
     end
@@ -148,7 +150,7 @@ function _band_pass!(D, S, g::GState{N}, µ::Int, Vx, Vy, Vz, cf::BandCoef, gs, 
                 gs.st.model.bands[µ].a, gs.θ, dr, gs.st.noise !== nothing)
     else
         _launch(gs, _band_vac_kernel!, nd, D, S, G, µ, Vx, Vy, Vz, cf, gs.f, gs.st.hard, gs.vac, gs.τx, gs.τy, gs.τz,
-                gr.x1, gr.y1, gr.z1, gs.st.noise !== nothing)
+                gr.x1, gr.y1, gr.z1, gs.st.noise !== nothing, dr)
     end
     D
 end
@@ -805,6 +807,7 @@ function gpu_steps!(g::GState, gs::GPUStepper, n::Integer; H::Float64, HJ::Float
     for _ in 1:n
         gpu_step!(g, gs; H=H, HJ=HJ)
     end
+    gs.open === nothing || _open_down!(gs)
     KA.synchronize(gs.backend)
     g
 end

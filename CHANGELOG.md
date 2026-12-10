@@ -2,13 +2,17 @@
 
 ## 2.2.0
 
+- Interband drag on sculpted monomaterial samples uses the same cut-link masks in its gradient force, free energy and current. CPU and device paths share the masked band operator. Heat with sculpted vacuum and drag with regional materials remain unsupported.
+- QP construction rejects conducting components lacking a reservoir or exchange reference. A conservative relative-phase step check rejects unresolved homogeneous two-fluid Josephson/QP modes; the message reports a smaller permitted `dt_scale`. Temporal convergence remains necessary.
+- CUDA open-boundary updates use preallocated CUFFT plans and device buffers. KA-CPU retains FFTW. Host-side measurements, checkpoints and cycle-level transfers remain; the open-boundary clock and both ramp levels are synchronized for restart.
+
 - The root page presents a light-background scientific animation, architecture, measured timings and runnable commands. TDGLGPU source is organized into five included files with the original definition order and arithmetic. The technical guide documents the device/host boundary.
 
 - Rectangular cells are supported in the implicit Maxwell update and free-space magnetic boundary. New checkpoints record the spacings.
 - Sculpted samples use their active links in the free energy. Current plots use the field operator’s link currents. For drag, each band receives half the mixed contribution in section-current reports.
 - Coupled drag can change the automatic step or stage damping. Band substeps with drag express frozen interband sources in the advancing band’s rotating frame.
 - The launcher and terminal menu accept four backend policies. Refinement and hysteresis retain the thermal and electromagnetic state and solver history. Rungs ending at the cycle limit report the number executed.
-- Voxel shape files preserve distinct x, y and z spacings. Older files default to `dy = dx`. The graphical editor reports an unsupported rectangular x–y layer on import.
+- Voxel shape files preserve distinct x, y and z spacings. Older files default to `dy = dx`. The graphical editor creates, renders, exports and reimports rectangular x–y layers with physical aspect ratios.
 - The main launcher accepts `--require-gpu` as an alias for `--backend cuda` and reports conflicting hardware options.
 - Accelerated PCG combines direction-wise dot products. The optional NVIDIA extension batches sufficiently wide middle-axis Float32 transforms. [Development notes](docs/development.md)
 

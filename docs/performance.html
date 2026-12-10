@@ -111,8 +111,8 @@ per t<sub>GL</sub>.</p>
 <p>The optional <code>gpu/TDGLGPU/</code> package accelerates ladder cycles with KernelAbstractions kernels and CUDA matrix
 products. The package README explains how to install CUDA in a separate application environment and lists supported combinations. State arrays
 remain Float64/ComplexF64, with the same optional Float32 PCG preconditioner as on CPU.</p>
-<p>Measurements, verdicts, checkpoints, direct <code>step!</code> calls, open-boundary FFTs and seeded random draws remain on
-the host. CPU CI tests the KernelAbstractions CPU backend; it does not certify CUDA. Small meshes may be slower on GPU.
+<p>Measurements, verdicts, checkpoints, direct <code>step!</code> calls and seeded random draws remain on
+the host. CUDA computes open-boundary convolutions with preallocated CUFFT plans in VRAM; KA-CPU uses FFTW. The initial Green-function setup and cycle-level state transfers still involve the host. CPU CI tests the KernelAbstractions CPU backend; it does not certify CUDA. Small meshes may be slower on GPU.
 Benchmark the actual mesh and scheme, including transfers; A100 performance cannot be inferred from T4 measurements.</p>
 <p>The published <a href="https://github.com/georgeotjg/juliaTDGL/tree/main/gpu/TDGLGPU/validation">validation data</a>
 include 41 CUDA step configurations, two short ladders and five checkpoint continuations. The table gives medians of
@@ -133,6 +133,25 @@ measurements against one laptop core, not whole-run speedups or combined laptop 
 measurements remain labelled separately in the data.</p>
 <p><code>--require-gpu</code> rejects CPU fallback for unsupported ladder cycles and reports the backend and step counts.
 KA-CPU reconstructs link exponentials with its stepping kernel on resume. The two final CUDA checkpoints in the tested 96-step ladder matched the uninterrupted run byte for byte.</p>
+
+<!-- open-ladder-profile:start -->
+
+
+<h2 id="open-ladder">Open-boundary current ladder</h2>
+<p>A Tesla T4 executed six prescribed current rungs on a 120×60×30 two-band WEDGE sample with Float64 PCG, J = ±0.15, ±0.45, ±0.75, and 6,144 GPU steps per pass. Open-boundary updates occur every 1 time unit; JLD2 states are written for both polarities. Both columns use GPU time stepping; only the open-boundary path changes. The legacy FFTW route is measured on the same sources as CUFFT. A separate pass without stage timers gives a whole-ladder speedup of 1.147×. The largest normalized difference in scalar state diagnostics and fixed samples is 5.05e-13; the largest voltage difference is 1.29e-14.</p>
+<table><tr><th>Wall time (s)</th><th>CPU FFTW</th><th>GPU CUFFT</th></tr>
+<tr><td>GPU steps, excluding open refresh</td><td>192.173</td><td>195.347</td></tr>
+<tr><td>Open-boundary calculation</td><td>40.966</td><td>1.959</td></tr>
+<tr><td>Transfers inside open refresh</td><td>0.746</td><td>0.000</td></tr>
+<tr><td>Cycle-level transfers</td><td>17.675</td><td>19.137</td></tr>
+<tr><td>Checkpoint and log writes</td><td>16.503</td><td>14.740</td></tr>
+<tr><td>Device setup</td><td>0.147</td><td>0.820</td></tr>
+<tr><td>Other host work and overhead</td><td>15.480</td><td>16.921</td></tr>
+<tr><td>Instrumented total</td><td>283.689</td><td>248.925</td></tr>
+<tr><td>Total without stage instrumentation</td><td>284.881</td><td>248.352</td></tr>
+</table>
+<p>Only scalar state diagnostics and fixed samples were downloaded for CUFFT; this ladder comparison does not bound the full pointwise field error. The separate 114-control boundary test provides that earlier field-parity evidence. These are single matched passes after warm-up, not a statistical speedup estimate. The FFTW and CUFFT passes used separate Tesla T4 allocations after the first session expired; host and allocation variability also affect the wall-time comparison. The six rungs reach the configured cycle cap; they measure complete protocol execution, not converged critical currents. Timings include measurement and checkpoint costs, but exclude installation, warm-up and the verified downloads between passes. The instrumented rows are disjoint; their sum gives the instrumented total. The second total is a separate execution and need not exceed the first. CUFFT removes the full-field transfers inside a boundary refresh; cycle-level transfers, host observables and checkpoint writes remain.</p>
+<!-- open-ladder-profile:end -->
 <div class="pn"><a href="tools.html">← Tools</a><a href="validation.html">Validation →</a></div>
 </article></main>
 <aside class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#cost">What a run costs</a></li><li><a href="#accuracy">Cost in accuracy</a></li><li><a href="#campaigns">Campaigns</a></li><li><a href="#gpu">GPU</a></li></ul></aside>

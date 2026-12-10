@@ -29,18 +29,18 @@ variables. A TOML file specifies materials, geometry, contacts and drive.
 
 The allowed combinations and numerical limits are described in the
 [physics guide](docs/physics.pdf), [operations guide](docs/operations.pdf) and
-[package reference](gtdgl/README.md). In particular, drag with an internal vacuum
-surface is unsupported. The graphical geometry editor requires square x–y cells;
-the solver and terminal launcher accept rectangular cells.
+[package reference](gtdgl/README.md). Interband drag uses active links on sculpted vacuum surfaces. Regional materials
+with drag and sculpted vacuum with heat remain unsupported. The solver, terminal launcher and graphical geometry editor accept independent
+x, y and z cell spacings.
 
 ## Architecture
 
 | Location | Purpose |
 |---|---|
 | [`gtdgl/`](gtdgl/README.md) | Julia package **`TDGL`**, loaded with `using TDGL`. Equations, integrators, observables, checkpoints and run protocols. |
-| [`utilidades/tui/`](utilidades/tui/src/TDGLTUI.jl) | Interactive terminal launcher and run monitor. |
-| [`utilidades/editor/`](utilidades/editor/server.jl) | Browser-based geometry editor and its Julia server. |
-| [`gpu/TDGLGPU/`](gpu/TDGLGPU/README.md) | KernelAbstractions accelerator for the same solver. The optional `TDGLGPUCUDAExt` extension supplies NVIDIA-specific matrix transforms. |
+| [`utilidades/tui/`](utilidades/tui/README.md) | Interactive terminal launcher and run monitor. |
+| [`utilidades/editor/`](utilidades/editor/README.md) | Browser-based geometry editor and its Julia server. |
+| [`gpu/TDGLGPU/`](gpu/TDGLGPU/README.md) | KernelAbstractions accelerator for the same solver. The optional `TDGLGPUCUDAExt` extension supplies NVIDIA-specific matrix transforms and the resident CUFFT open-boundary convolution. |
 | [`examples/`](examples/) and [`gtdgl/examples/`](gtdgl/examples/) | Executable run files, restart checks and material/mechanism examples. |
 | [`docs/`](docs/index.html) | Physical and numerical guides, methods, tools, examples and validation. |
 
@@ -57,9 +57,29 @@ measurements and checkpoints.
 | Insulating PCG (`GPCG`, nine iterations) | 439.95 | 15.35 | 28.67× | 1.03e-09 | 381 MiB |
 
 Memory is the process usage reported by `nvidia-smi`. The benchmark predates
-this source-file reorganization. Its setup, tolerances and the separately
+the resident open-boundary update and excludes that boundary cost. Its setup, tolerances and the separately
 measured transfer costs are documented in the
 [technical notes](docs/development.md) and [GPU guide](gpu/TDGLGPU/README.md).
+
+<!-- open-ladder-profile:start -->
+### A complete current-ladder execution
+
+A Tesla T4 executed six prescribed current rungs on a 120×60×30 two-band WEDGE sample with Float64 PCG, J = ±0.15, ±0.45, ±0.75, and 6,144 GPU steps per pass. Open-boundary updates occur every 1 time unit; JLD2 states are written for both polarities. Both columns use GPU time stepping; only the open-boundary path changes. The legacy FFTW route is measured on the same sources as CUFFT. A separate pass without stage timers gives a whole-ladder speedup of 1.147×. The largest normalized difference in scalar state diagnostics and fixed samples is 5.05e-13; the largest voltage difference is 1.29e-14.
+
+| Measured wall time (s) | FFTW on CPU | CUFFT in VRAM |
+|---|---:|---:|
+| GPU steps, excluding open refresh | 192.173 | 195.347 |
+| Open-boundary calculation | 40.966 | 1.959 |
+| Transfers inside open refresh | 0.746 | 0.000 |
+| Cycle-level transfers | 17.675 | 19.137 |
+| Checkpoint and log writes | 16.503 | 14.740 |
+| Device setup | 0.147 | 0.820 |
+| Other host work and overhead | 15.480 | 16.921 |
+| Instrumented total | 283.689 | 248.925 |
+| Total without stage instrumentation | 284.881 | 248.352 |
+
+Only scalar state diagnostics and fixed samples were downloaded for CUFFT; this ladder comparison does not bound the full pointwise field error. The separate 114-control boundary test provides that earlier field-parity evidence. These are single matched passes after warm-up, not a statistical speedup estimate. The FFTW and CUFFT passes used separate Tesla T4 allocations after the first session expired; host and allocation variability also affect the wall-time comparison. The six rungs reach the configured cycle cap; they measure complete protocol execution, not converged critical currents. Timings include measurement and checkpoint costs, but exclude installation, warm-up and the verified downloads between passes. The instrumented rows are disjoint; their sum gives the instrumented total. The second total is a separate execution and need not exceed the first. CUFFT removes the full-field transfers inside a boundary refresh; cycle-level transfers, host observables and checkpoint writes remain.
+<!-- open-ladder-profile:end -->
 
 ## Install and run
 

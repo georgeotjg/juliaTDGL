@@ -67,7 +67,7 @@ evidence; other device backends are not certified by this package.
 
 `enable!` replaces **ladder cycles**. It transfers the state at each cycle and leaves measurements, verdicts and checkpoints
 on the host. Direct `TDGL.step!` calls, delay confirmation, `crossing_times`, and tools using such calls remain on CPU. The
-open boundary computes its FFT on the host; the seeded random stream is generated there too. This is not an entirely
+open-boundary convolution runs in VRAM on CUDA and on the host with KA-CPU; the seeded random stream is generated on the host. This is not an entirely
 device-resident application.
 
 `--resume` reads the normal JLD2 checkpoints, including PCG history, the open-boundary ramp, temperature and seeded RNG.
@@ -137,9 +137,40 @@ and implicit-solver arrays reside in VRAM. Matrix transforms use device products
 including the optional `TDGLGPUCUDAExt` specialization. PCG convergence reductions
 return scalars to the host, and kernel launches and control flow are host-driven.
 
-At each open-boundary refresh, the magnetic field is copied to the host.
-`openbc.jl` constructs its exterior correction with the CPU FFT, and the old/new
-face arrays return to the device for the ramp. Moving this convolution to CUFFT
-is future work. Seeded random draws, ladder measurements and verdicts, checkpoints,
+On CUDA, `TDGLGPUCUDAExt` computes the current source, three padded real FFTs,
+Green-function products, inverse FFTs and boundary curl in VRAM. Plans, spectra
+and real buffers are allocated once per `GPUStepper`. Green functions are still
+constructed on the CPU when the stepper is created. No full magnetic-field
+copy to the host is needed at a refresh. The clock remains on the host; old/new
+ramp arrays are synchronized at cycle boundaries so ordinary JLD2 checkpoints
+and resumes retain them. KA-CPU uses the original FFTW path.
+`GPUStepper(st, backend; open_on_device=false)` selects that host path for
+controlled comparisons. It does not alter the boundary equation or cadence.
+
+The convolution uses the same cubic or orthorhombic lattice Green function as
+`openbc.jl`, including its spatial approximations. A faster convolution does not
+remove the physical limitations of the open-boundary model. Three component
+FFTs require padded real and complex work arrays; VRAM demand grows with the
+padded volume. Launch/solver synchronization still has a host cost. Seeded random draws, ladder measurements and verdicts, checkpoints,
 and the existing `figures.jl` and `film.jl` postprocessing also run on CPU.
 Cycle-level state transfers remain part of the end-to-end cost.
+
+<!-- open-ladder-profile:start -->
+## Open-boundary ladder timing
+
+A Tesla T4 executed six prescribed current rungs on a 120×60×30 two-band WEDGE sample with Float64 PCG, J = ±0.15, ±0.45, ±0.75, and 6,144 GPU steps per pass. Open-boundary updates occur every 1 time unit; JLD2 states are written for both polarities. Both columns use GPU time stepping; only the open-boundary path changes. The legacy FFTW route is measured on the same sources as CUFFT. A separate pass without stage timers gives a whole-ladder speedup of 1.147×. The largest normalized difference in scalar state diagnostics and fixed samples is 5.05e-13; the largest voltage difference is 1.29e-14.
+
+| Measured wall time (s) | FFTW on CPU | CUFFT in VRAM |
+|---|---:|---:|
+| GPU steps, excluding open refresh | 192.173 | 195.347 |
+| Open-boundary calculation | 40.966 | 1.959 |
+| Transfers inside open refresh | 0.746 | 0.000 |
+| Cycle-level transfers | 17.675 | 19.137 |
+| Checkpoint and log writes | 16.503 | 14.740 |
+| Device setup | 0.147 | 0.820 |
+| Other host work and overhead | 15.480 | 16.921 |
+| Instrumented total | 283.689 | 248.925 |
+| Total without stage instrumentation | 284.881 | 248.352 |
+
+Only scalar state diagnostics and fixed samples were downloaded for CUFFT; this ladder comparison does not bound the full pointwise field error. The separate 114-control boundary test provides that earlier field-parity evidence. These are single matched passes after warm-up, not a statistical speedup estimate. The FFTW and CUFFT passes used separate Tesla T4 allocations after the first session expired; host and allocation variability also affect the wall-time comparison. The six rungs reach the configured cycle cap; they measure complete protocol execution, not converged critical currents. Timings include measurement and checkpoint costs, but exclude installation, warm-up and the verified downloads between passes. The instrumented rows are disjoint; their sum gives the instrumented total. The second total is a separate execution and need not exceed the first. CUFFT removes the full-field transfers inside a boundary refresh; cycle-level transfers, host observables and checkpoint writes remain.
+<!-- open-ladder-profile:end -->
